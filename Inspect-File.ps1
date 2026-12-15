@@ -33,34 +33,72 @@ $report.Add("Scan date: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')")
 $report.Add("Path: $($item.FullName)")
 $report.Add("Files checked: $($files.Count)")
 $report.Add('Static findings describe what the scanner could read. They do not establish execution or use.')
-$fileSections = [Collections.Generic.List[int]]::new()
+$groups = [ordered]@{
+    'Flagged' = [Collections.Generic.List[object]]::new()
+    'Inspection incomplete' = [Collections.Generic.List[object]]::new()
+    'No flags found' = [Collections.Generic.List[object]]::new()
+}
 
 for ($i = 0; $i -lt $files.Count; $i++) {
     $file = $files[$i]
-    $heading = "[$($i + 1)/$($files.Count)] $($file.Name)"
-    Write-Host "Checking $heading"
-    $report.Add('')
-    $fileSections.Add($report.Count)
-    $report.Add($heading)
-    $report.Add("Path: $($file.FullName)")
-    $report.Add('Security indicators')
+    Write-Host "Checking [$($i + 1)/$($files.Count)] $($file.Name)"
+    $lines = [Collections.Generic.List[string]]::new()
+    $lines.Add("Path: $($file.FullName)")
+    $lines.Add('Security indicators')
+    $flagged = $false
+    $incomplete = $false
     try {
-        $report.Add("File SHA-256: $((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)")
-        $indicatorLines = @(Find-SecurityIndicators $file.FullName 6>&1 3>&1 | ForEach-Object { $_.ToString() })
-        if ($indicatorLines.Count) { $report.AddRange([string[]]$indicatorLines) }
-        else { $report.Add('No matching indicators found.') }
-    } catch { $report.Add("Security inspection incomplete: $($_.Exception.Message)") }
+        $lines.Add("File SHA-256: $((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)")
+        $indicators = @(Find-SecurityIndicators $file.FullName 6>&1 3>&1)
+        foreach ($indicator in $indicators) {
+            $lines.Add($indicator.ToString())
+            if ($indicator -is [System.Management.Automation.WarningRecord]) { $incomplete = $true }
+            else { $flagged = $true }
+        }
+        if (-not $indicators.Count) { $lines.Add('No matching indicators found.') }
+    } catch {
+        $incomplete = $true
+        $lines.Add("Security inspection incomplete: $($_.Exception.Message)")
+    }
 
-    $report.Add('')
-    $report.Add('File inspection')
+    $lines.Add('')
+    $lines.Add('File inspection')
     $options = @{ InspectionReportLines = $true; Offline = $true; NoBamPrompt = $true; NoPrefetchPrompt = $true }
     if ($file.Extension -ieq '.jar') { $options.InspectJar = $file.FullName }
     else { $options.InspectNativeFile = $file.FullName }
     try {
-        $details = @(& $engine @options 3>&1 6>$null | ForEach-Object { $_.ToString() })
-        if ($details.Count) { $report.AddRange([string[]]$details) }
-        else { $report.Add('The inspection returned no details.') }
-    } catch { $report.Add("File inspection incomplete: $($_.Exception.Message)") }
+        $result = & $engine @options 3>&1 6>$null
+        $inspection = $null
+        foreach ($entry in $result) {
+            if ($entry -is [System.Management.Automation.WarningRecord]) {
+                $incomplete = $true
+                $lines.Add($entry.ToString())
+            } elseif ($entry.PSObject.Properties['Flagged']) {
+                $inspection = $entry
+            }
+        }
+        if (-not $inspection) { throw 'The inspection returned no details.' }
+        $lines.AddRange([string[]]$inspection.Lines)
+        $flagged = $flagged -or $inspection.Flagged
+        $incomplete = $incomplete -or $inspection.Incomplete
+    } catch {
+        $incomplete = $true
+        $lines.Add("File inspection incomplete: $($_.Exception.Message)")
+    }
+    $group = if ($flagged) { 'Flagged' } elseif ($incomplete) { 'Inspection incomplete' } else { 'No flags found' }
+    $heading = if ($flagged -and $incomplete) { "$($file.Name) (inspection incomplete)" } else { $file.Name }
+    $groups[$group].Add([pscustomobject]@{ Heading = $heading; Lines = $lines })
+}
+
+$overview = $report.GetRange(1, $report.Count - 1) -join [Environment]::NewLine
+foreach ($group in $groups.GetEnumerator()) {
+    $report.Add('')
+    $report.Add("$($group.Key) ($($group.Value.Count))")
+    foreach ($file in $group.Value) {
+        $report.Add('')
+        $report.Add($file.Heading)
+        $report.AddRange($file.Lines)
+    }
 }
 
 $newline = [Environment]::NewLine
@@ -88,14 +126,16 @@ summary { cursor: pointer; overflow-wrap: anywhere; }
 <main>
 <h1>Rains File Mogger</h1>
 '@)
-$overview = $report.GetRange(1, $fileSections[0] - 2) -join $newline
 $html.Add('<pre>' + [Net.WebUtility]::HtmlEncode($overview) + '</pre>')
-for ($i = 0; $i -lt $fileSections.Count; $i++) {
-    $start = $fileSections[$i]
-    $end = if ($i + 1 -lt $fileSections.Count) { $fileSections[$i + 1] - 1 } else { $report.Count }
-    $heading = [Net.WebUtility]::HtmlEncode($report[$start])
-    $details = [Net.WebUtility]::HtmlEncode(($report.GetRange($start + 1, $end - $start - 1) -join $newline))
-    $html.Add("<details><summary>$heading</summary><pre>$details</pre></details>")
+foreach ($group in $groups.GetEnumerator()) {
+    $html.Add("<section><h2>$($group.Key) ($($group.Value.Count))</h2>")
+    foreach ($file in $group.Value) {
+        $heading = [Net.WebUtility]::HtmlEncode($file.Heading)
+        $details = [Net.WebUtility]::HtmlEncode(($file.Lines -join $newline))
+        $open = if ($group.Key -eq 'Flagged') { ' open' } else { '' }
+        $html.Add("<details$open><summary>$heading</summary><pre>$details</pre></details>")
+    }
+    $html.Add('</section>')
 }
 $html.Add("<footer><p>Log SHA-256 <code>$hash</code></p></footer></main></html>")
 $htmlBytes = $encoding.GetBytes(($html -join $newline) + $newline)

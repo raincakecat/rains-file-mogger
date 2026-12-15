@@ -12,7 +12,7 @@ curl.exe -fsSLo "%TEMP%\rains-file-mogger.cmd" https://raw.githubusercontent.com
 
 Press Enter for mod mode, or type F for file mode. Then enter a file or folder path. Mod mode checks JARs. File mode also checks EXEs and DLLs. Folder scans check the top level.
 
-Each run saves one log and one HTML report in Downloads. Both cover the full scan, with findings and security indicators grouped by file. Their filenames share the last five characters of the log's SHA-256.
+Each run saves one log and one HTML report in Downloads. Both cover the full scan, with flagged files first, followed by incomplete inspections and files with no flags. Their filenames share the last five characters of the log's SHA-256.
 
 ## What it checks
 

@@ -2325,7 +2325,6 @@ button:hover { background: var(--hover); }
 }
 
 function Save-ScanReport([string]$ReportName, [string[]]$Report, [string[]]$ConsoleDetails, [hashtable]$LiveInstances, [hashtable]$HtmlEvidence = @{}) {
-    if ($InspectionReportLines) { return $Report }
     Show-ScanStatus 99 'Saving report' -Stage
     if ($null -ne $LiveInstances) {
         $stillRunning = 0
@@ -6351,6 +6350,13 @@ namespace RainCheck {
             if ($native.Status -eq 'Inspected' -and -not ($native.Hits.Count -or $native.InputImports.Count)) { 'No matching indicators in the inspected PE sections.' }
             'Static file inspection. Minecraft execution and injection were not inspected.'
         )
+        if ($InspectionReportLines) {
+            return [pscustomobject]@{
+                Lines = $report
+                Flagged = [bool]($native.Hits.Count -or $native.InputImports.Count)
+                Incomplete = [bool]($native.Status -ne 'Inspected' -or $native.Limited -or $native.Sampled)
+            }
+        }
         Save-ScanReport "$productName - Native file inspection" $report @("Native file $($native.Status)")
         return
     }
@@ -8729,6 +8735,13 @@ namespace RainCheck {
             }
             if ($issues.Count) { 'Read issues'; $issues | Sort-Object -Unique }
         )
+        if ($InspectionReportLines) {
+            return [pscustomobject]@{
+                Lines = $detail
+                Flagged = [bool]($found.Count -or $identifiers.Count -or $review.Count -or $codeReview.Count)
+                Incomplete = [bool]($issues.Count -or (-not $diagnosticOpened -and -not $verifiedPublisherFiles.Count))
+            }
+        }
         Save-ScanReport $title $detail @("JAR        $($jarToInspect.Name)") -HtmlEvidence @{
             InspectionName = $jarToInspect.Name
         }
