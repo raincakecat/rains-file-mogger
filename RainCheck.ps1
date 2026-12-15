@@ -36,6 +36,7 @@ param(
     [ValidatePattern('^[a-f0-9]{40}$')] [string]$ScannerCommit,
     [switch]$OpenDownloads,
     [string]$DownloadsDirectory,
+    [switch]$InspectionReportLines,
     [ValidateCount(2,2)] [string[]]$CompareReports,
     [string]$RecheckReport,
     [ValidatePattern('^F[0-9]{3,}$')] [string]$FindingId,
@@ -47,6 +48,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($InspectionReportLines -and -not ($InspectJar -or $InspectNativeFile)) { throw 'InspectionReportLines requires a JAR or native file inspection.' }
 if ($VerifyReportManifest) {
     if ($CompareReports -or $RecheckReport -or $FindingId -or $RecheckPath -or $WriteReportManifest -or $Combined -or $CheatScan -or $InspectJar -or $InspectNativeFile) {
         throw 'Use -VerifyReportManifest by itself.'
@@ -2323,6 +2325,7 @@ button:hover { background: var(--hover); }
 }
 
 function Save-ScanReport([string]$ReportName, [string[]]$Report, [string[]]$ConsoleDetails, [hashtable]$LiveInstances, [hashtable]$HtmlEvidence = @{}) {
+    if ($InspectionReportLines) { return $Report }
     Show-ScanStatus 99 'Saving report' -Stage
     if ($null -ne $LiveInstances) {
         $stillRunning = 0
