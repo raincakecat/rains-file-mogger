@@ -47,13 +47,20 @@ for ($i = 0; $i -lt $files.Count; $i++) {
     $lines.Add('Security indicators')
     $flagged = $false
     $incomplete = $false
+    $securityReasons = @()
+    $inspectionReasons = @()
     try {
         $lines.Add("File SHA-256: $((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)")
         $indicators = @(Find-SecurityIndicators $file.FullName 6>&1 3>&1)
         foreach ($indicator in $indicators) {
             $lines.Add($indicator.ToString())
             if ($indicator -is [System.Management.Automation.WarningRecord]) { $incomplete = $true }
-            else { $flagged = $true }
+            else {
+                $flagged = $true
+                if ($indicator.ToString() -match '^\s*Review: (?<reason>[^|]+) \| ') {
+                    $securityReasons += $Matches.reason.Trim()
+                }
+            }
         }
         if (-not $indicators.Count) { $lines.Add('No matching indicators found.') }
     } catch {
@@ -81,12 +88,20 @@ for ($i = 0; $i -lt $files.Count; $i++) {
         $lines.AddRange([string[]]$inspection.Lines)
         $flagged = $flagged -or $inspection.Flagged
         $incomplete = $incomplete -or $inspection.Incomplete
+        $inspectionReasons = $inspection.Reasons
     } catch {
         $incomplete = $true
         $lines.Add("File inspection incomplete: $($_.Exception.Message)")
     }
     $group = if ($flagged) { 'Flagged' } elseif ($incomplete) { 'Inspection incomplete' } else { 'No flags found' }
-    $heading = if ($flagged -and $incomplete) { "$($file.Name) (inspection incomplete)" } else { $file.Name }
+    $heading = $file.Name
+    if ($flagged) {
+        $reasons = @($inspectionReasons + $securityReasons | Where-Object { $_ } | Select-Object -Unique)
+        $shortReason = if ($reasons.Count) { ($reasons | Select-Object -First 2) -join '; ' } else { 'Indicator found' }
+        if ($reasons.Count -gt 2) { $shortReason += " (+$($reasons.Count - 2) more)" }
+        $heading += " - $shortReason"
+        if ($incomplete) { $heading += ' (inspection incomplete)' }
+    }
     $groups[$group].Add([pscustomobject]@{ Heading = $heading; Lines = $lines })
 }
 

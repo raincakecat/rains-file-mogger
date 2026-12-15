@@ -6355,6 +6355,10 @@ namespace RainCheck {
                 Lines = $report
                 Flagged = [bool]($native.Hits.Count -or $native.InputImports.Count)
                 Incomplete = [bool]($native.Status -ne 'Inspected' -or $native.Limited -or $native.Sampled)
+                Reasons = @(
+                    $native.Hits | ForEach-Object { $_.Family }
+                    if ($native.InputImports.Count) { 'Possible Minecraft input automation' }
+                )
             }
         }
         Save-ScanReport "$productName - Native file inspection" $report @("Native file $($native.Status)")
@@ -8740,6 +8744,12 @@ namespace RainCheck {
                 Lines = $detail
                 Flagged = [bool]($found.Count -or $identifiers.Count -or $review.Count -or $codeReview.Count)
                 Incomplete = [bool]($issues.Count -or (-not $diagnosticOpened -and -not $verifiedPublisherFiles.Count))
+                Reasons = @(
+                    foreach ($match in $found) { ($match -split ' \| ', 2)[0] + ' (hash match)' }
+                    foreach ($match in $identifiers) { ($match -split ' \| ', 2)[0] + ' (mod ID match)' }
+                    foreach ($match in $codeReview) { ($match -split ' \| ', 2)[0] -replace '^Bytecode behavior: ' }
+                    foreach ($match in $review) { ($match -split ' \| ', 2)[0] }
+                )
             }
         }
         Save-ScanReport $title $detail @("JAR        $($jarToInspect.Name)") -HtmlEvidence @{
