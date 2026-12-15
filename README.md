@@ -1,20 +1,20 @@
 # rains file mogger
 
-Inspect a Minecraft Java mod, a supported file, or the files in one folder on Windows. The scanner reads files without running them.
+On Windows, use rains file mogger to inspect a Minecraft Java mod, a Windows binary, or the supported files in a folder. It reads the files without running them.
 
 ## Run
 
-Download the repository, open PowerShell in its folder, and run:
+Download the repository and open PowerShell in the extracted folder. Run this command.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Inspect-File.ps1
 ```
 
-Choose M for mods (the default) or F for files, then enter a path. A folder is checked at its top level. Mod mode checks JARs; file mode checks JARs, EXEs and DLLs. Each scan creates a uniquely named folder in Downloads with numbered folders for each file. Each contains the Rain Check reports and a separate Security indicators.log. Security indicators also appear in the console.
+Press Enter for mod mode, or type F for file mode. Then enter a file or folder path. Mod mode checks JARs. File mode also checks EXEs and DLLs. Folder scans check the top level.
 
 ## What it checks
 
-The bundled Rain Check engine reviews known cheat identifiers and supported code patterns. A separate static pass looks for webhook addresses and references to credential stores, network APIs, process execution and persistence. These are leads for review, not proof of malware or execution. The checks do not detect every malicious file, encrypted string, or injection. Archive and file limits are reported when reached.
+File mogger uses Rain Check to look for known cheat identifiers and code patterns. It also checks for webhook addresses, references to credential stores, networking, process launches, and persistence. Use those findings to decide what to inspect more closely. A match alone cannot establish that a file is malware or that it ran. Some malicious files, encrypted strings, and injections can escape these checks. The report shows when the scanner reaches an archive or file limit.
 
-No inspected program is executed. Keep the engine and indicator script next to the launcher.
+Keep the engine and indicator script next to the launcher.
 
