@@ -18,7 +18,7 @@ Each run saves one log and one HTML report in Downloads. Both cover the full sca
 
 File mogger uses the current Rain Check scanner for catalog hashes, mod IDs, bytecode behavior, bundled archives, renamed files, unreadable classes, and encrypted class recovery. Recovery works when the ciphertext and the key or transform are both in the archive. Supported transforms are repeating-key XOR, single-byte XOR, AES with a constant key and IV, Base64, and gzip or zlib after a successful decode. If the key exists only at runtime, a resource is missing, or a class cannot be read, the report marks the inspection incomplete. It does not treat that file as clean.
 
-It also checks for Discord webhook addresses, credential-store paths, persistence strings, and process-launch APIs when those appear with another malware lead. A network API by itself is not treated as malware. Native EXE and DLL files use Rain Check's static PE review.
+It also checks for Discord webhook addresses, credential-store paths, persistence strings, and process-launch APIs when those appear with another malware lead. Nested JAR and ZIP entries are searched with the same size caps. A network API by itself is not treated as malware. Native EXE and DLL files use Rain Check's static PE review.
 
 Use those findings to decide what the file contains. A match cannot establish that a file is malware, and this tool does not collect launch or injection proof. Some malicious files, runtime-only keys, password-protected archives, and unknown packers can escape these checks. The report shows when the scanner reaches an archive or file limit.
 

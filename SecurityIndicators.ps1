@@ -42,6 +42,57 @@ function Select-SecurityIndicatorLeads($Matches) {
     return @()
 }
 
+function Test-ZipBytes([byte[]]$Bytes) {
+    return $Bytes -and $Bytes.Length -ge 4 -and $Bytes[0] -eq 0x50 -and $Bytes[1] -eq 0x4B
+}
+
+function Read-ZipEntryBytes($Entry) {
+    $stream = $Entry.Open()
+    $memory = [IO.MemoryStream]::new()
+    try {
+        $buffer = New-Object byte[] 65536
+        while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            if ($memory.Length + $read -gt 8MB) { throw 'Expanded entry exceeds 8 MiB' }
+            $memory.Write($buffer, 0, $read)
+        }
+        return $memory.ToArray()
+    } finally {
+        $stream.Dispose()
+        $memory.Dispose()
+    }
+}
+
+function Find-SecurityIndicatorsInArchive($Archive, [string]$Prefix, [int]$Depth, $Budget, $Found) {
+    foreach ($entry in $Archive.Entries) {
+        if ($entry.Length -gt 8MB -or $Budget.Total + $entry.Length -gt 128MB -or $Budget.Count -ge 20000) {
+            Write-Warning 'Security indicator inspection limit reached; coverage incomplete.'
+            continue
+        }
+        if ($entry.Name -eq '') { continue }
+        $bytes = Read-ZipEntryBytes $entry
+        $location = if ($Prefix) { "$Prefix > $($entry.FullName)" } else { $entry.FullName }
+        foreach ($match in @(Find-SecurityIndicatorMatches $bytes $location)) {
+            $Found.Add($match)
+        }
+        $Budget.Total += $entry.Length
+        $Budget.Count++
+        $nestedName = $entry.FullName -match '\.(?:jar|zip)(?:\.disabled)?$'
+        if ($Depth -lt 3 -and $nestedName -and (Test-ZipBytes $bytes)) {
+            $nestedStream = [IO.MemoryStream]::new($bytes, $false)
+            $nested = $null
+            try {
+                $nested = [IO.Compression.ZipArchive]::new($nestedStream, 'Read', $true)
+                Find-SecurityIndicatorsInArchive $nested $location ($Depth + 1) $Budget $Found
+            } catch {
+                Write-Warning "Nested archive security inspection failed: $location"
+            } finally {
+                if ($nested) { $nested.Dispose() }
+                $nestedStream.Dispose()
+            }
+        }
+    }
+}
+
 function Find-SecurityIndicators([string]$FilePath) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $found = [Collections.Generic.List[object]]::new()
@@ -52,32 +103,8 @@ function Find-SecurityIndicators([string]$FilePath) {
         if ($archiveLike) {
             $archive = [IO.Compression.ZipFile]::OpenRead($FilePath)
             try {
-                $count = 0
-                $total = 0L
-                foreach ($entry in $archive.Entries) {
-                    if ($entry.Length -gt 8MB -or $total + $entry.Length -gt 128MB -or $count -ge 20000) {
-                        Write-Warning 'Security indicator inspection limit reached; coverage incomplete.'
-                        continue
-                    }
-                    if ($entry.Name -eq '') { continue }
-                    $stream = $entry.Open()
-                    $memory = [IO.MemoryStream]::new()
-                    try {
-                        $buffer = New-Object byte[] 65536
-                        while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
-                            if ($memory.Length + $read -gt 8MB) { throw 'Expanded entry exceeds 8 MiB' }
-                            $memory.Write($buffer, 0, $read)
-                        }
-                        foreach ($match in @(Find-SecurityIndicatorMatches $memory.ToArray() $entry.FullName)) {
-                            $found.Add($match)
-                        }
-                    } finally {
-                        $stream.Dispose()
-                        $memory.Dispose()
-                    }
-                    $total += $entry.Length
-                    $count++
-                }
+                $budget = @{ Count = 0; Total = 0L }
+                Find-SecurityIndicatorsInArchive $archive '' 0 $budget $found
             } finally {
                 $archive.Dispose()
             }

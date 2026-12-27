@@ -1,0 +1,27 @@
+name: File Mogger regression
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [Inspect-File.ps1, RainCheck.ps1, SecurityIndicators.ps1, run.cmd, 'tests/**', .github/workflows/file-mogger.yml]
+  pull_request:
+    paths: [Inspect-File.ps1, RainCheck.ps1, SecurityIndicators.ps1, run.cmd, 'tests/**', .github/workflows/file-mogger.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Test Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\Test-FileMogger.ps1

@@ -177,11 +177,25 @@ try { Add-ArchiveText $webhookArchive 'config.txt' 'https://discord.com/api/webh
 finally { $webhookArchive.Dispose() }
 $networkJar = Join-Path $leadRoot 'network-only.jar'
 New-ClassArchive $networkJar 'NetworkOnly' 'network-only' | Out-Null
+$nestedWebhookJar = Join-Path $leadRoot 'nested-webhook.jar'
+$innerWebhook = [IO.MemoryStream]::new()
+$innerArchive = [IO.Compression.ZipArchive]::new($innerWebhook, 'Create', $true)
+try { Add-ArchiveText $innerArchive 'payload/config.txt' 'https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz' }
+finally { $innerArchive.Dispose() }
+$outerArchive = [IO.Compression.ZipFile]::Open($nestedWebhookJar, 'Create')
+try {
+    $entry = $outerArchive.CreateEntry('libs/bundled.jar')
+    $stream = $entry.Open()
+    try { $innerBytes = $innerWebhook.ToArray(); $stream.Write($innerBytes, 0, $innerBytes.Length) } finally { $stream.Dispose() }
+} finally { $outerArchive.Dispose(); $innerWebhook.Dispose() }
 $leadOut = Join-Path $workspace 'lead-out'
 [void][IO.Directory]::CreateDirectory($leadOut)
 $leadReport = Get-MoggerReport $leadRoot $leadOut
 if ($leadReport -notmatch 'webhook\.jar' -or $leadReport -notmatch 'Webhook endpoint') {
     throw "A webhook lead was missed. $leadReport"
+}
+if ($leadReport -notmatch 'nested-webhook\.jar' -or $leadReport -notmatch 'libs/bundled\.jar > payload/config\.txt') {
+    throw "A nested webhook lead was missed. $leadReport"
 }
 $networkBlock = [regex]::Match($leadReport, '(?ms)^network-only\.jar.*?(?=^webhook\.jar|\z)').Value
 if (-not $networkBlock) { $networkBlock = [regex]::Match($leadReport, '(?ms)network-only\.jar.*').Value }
@@ -200,7 +214,7 @@ if ($sourceReport -notmatch 'Decompiled source' -or $sourceReport -notmatch 'att
     throw "Decompiled source for the flagged class was missing. $sourceReport"
 }
 
-'PASS: nested folder scan, XOR recovery, runtime-key incomplete recovery, webhook lead, network API ignored, and decompiled source when Java is present'
+'PASS: nested folder scan, XOR recovery, runtime-key incomplete recovery, webhook lead, nested webhook lead, network API ignored, and decompiled source when Java is present'
 } finally {
     $resolved = Get-Item -LiteralPath $workspace -ErrorAction SilentlyContinue
     $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
