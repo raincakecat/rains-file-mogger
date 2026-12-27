@@ -1,0 +1,213 @@
+# Windows PowerShell 5.1, plus a JDK with javac.
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$scanner = Join-Path $root 'Inspect-File.ps1'
+$javacCommand = Get-Command javac.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$javac = if ($javacCommand) { $javacCommand.Source } else { 'C:\Program Files\Eclipse Adoptium\jdk-17.0.21.10002-hotspot\bin\javac.exe' }
+if (-not (Test-Path -LiteralPath $javac)) { throw 'javac.exe is required for File Mogger fixture tests.' }
+
+$workspace = Join-Path ([IO.Path]::GetTempPath()) ('File Mogger Evidence ' + [guid]::NewGuid().ToString('N'))
+$classes = Join-Path $workspace 'classes'
+$nested = Join-Path $workspace 'mods\pack\nested'
+$downloads = Join-Path $workspace 'Downloads'
+try {
+foreach ($directory in @($classes, $nested, $downloads)) {
+    [void][IO.Directory]::CreateDirectory($directory)
+}
+
+$java = [ordered]@{
+    'net/minecraft/entity/Entity.java' = 'package net.minecraft.entity; public class Entity { public double fallDistance; }'
+    'net/minecraft/util/hit/EntityHitResult.java' = 'package net.minecraft.util.hit; public class EntityHitResult { public net.minecraft.entity.Entity getEntity() { return null; } }'
+    'net/minecraft/client/network/ClientPlayerInteractionManager.java' = 'package net.minecraft.client.network; public class ClientPlayerInteractionManager { public void attackEntity(net.minecraft.entity.Entity player, net.minecraft.entity.Entity target) {} }'
+    'net/minecraftforge/event/TickEvent.java' = 'package net.minecraftforge.event; public class TickEvent { public static class ClientTickEvent {} }'
+    'TracedAttack.java' = @'
+import net.minecraft.entity.Entity;
+import net.minecraft.util.hit.EntityHitResult;
+import net.minecraft.client.network.ClientPlayerInteractionManager;
+import net.minecraftforge.event.TickEvent.ClientTickEvent;
+public class TracedAttack {
+    Entity player;
+    EntityHitResult hit;
+    ClientPlayerInteractionManager controller;
+    void tick(ClientTickEvent event) {
+        Entity clicked = hit.getEntity();
+        controller.attackEntity(player, clicked);
+    }
+}
+'@
+    'XorLoaderFixture.java' = @'
+public class XorLoaderFixture extends ClassLoader {
+    static final byte[] KEY = new byte[] { 90, 60, 17 };
+    public void onInitializeClient() throws Exception {
+        byte[] data = getClass().getResourceAsStream("/payload.bin").readAllBytes();
+        for (int i = 0; i < data.length; i++) data[i] ^= KEY[i % KEY.length];
+        defineClass("TracedAttack", data, 0, data.length);
+    }
+}
+'@
+    'RuntimeKeyLoaderFixture.java' = @'
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+public class RuntimeKeyLoaderFixture extends ClassLoader {
+    static final byte[] IV = new byte[] { 16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1 };
+    public void onInitializeClient() throws Exception {
+        inspect(System.getenv("RAIN_CHECK_FIXTURE_KEY").getBytes("UTF-8"));
+    }
+    private Class<?> inspect(byte[] key) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new IvParameterSpec(IV));
+        byte[] data = cipher.doFinal(getClass().getResourceAsStream("/payload.bin").readAllBytes());
+        return defineClass("TracedAttack", data, 0, data.length);
+    }
+}
+'@
+    'NetworkOnly.java' = @'
+public class NetworkOnly {
+    public void fetch() throws Exception {
+        new java.net.URL("https://example.invalid/mod.json").openStream().close();
+    }
+}
+'@
+}
+
+$sources = foreach ($entry in $java.GetEnumerator()) {
+    $path = Join-Path $workspace $entry.Key
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+    [IO.File]::WriteAllText($path, $entry.Value)
+    $path
+}
+& $javac --release 17 -d $classes @sources
+if ($LASTEXITCODE) { throw 'Could not compile the harmless fixture classes.' }
+
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function Add-ArchiveBytes($Archive, [string]$Name, [byte[]]$Bytes) {
+    $entry = $Archive.CreateEntry($Name)
+    $stream = $entry.Open()
+    try { $stream.Write($Bytes, 0, $Bytes.Length) } finally { $stream.Dispose() }
+}
+function Add-ArchiveText($Archive, [string]$Name, [string]$Text) {
+    Add-ArchiveBytes $Archive $Name ([Text.Encoding]::UTF8.GetBytes($Text))
+}
+function Protect-Xor([byte[]]$Bytes, [byte[]]$Key) {
+    $copy = [byte[]]$Bytes.Clone()
+    for ($i = 0; $i -lt $copy.Length; $i++) { $copy[$i] = $copy[$i] -bxor $Key[$i % $Key.Length] }
+    $copy
+}
+function Protect-Aes([byte[]]$Bytes, [byte[]]$Key, [byte[]]$IV) {
+    $aes = [Security.Cryptography.Aes]::Create()
+    try {
+        $aes.Key = $Key
+        $aes.IV = $IV
+        $aes.Mode = [Security.Cryptography.CipherMode]::CBC
+        $aes.Padding = [Security.Cryptography.PaddingMode]::PKCS7
+        $encryptor = $aes.CreateEncryptor()
+        try { $encryptor.TransformFinalBlock($Bytes, 0, $Bytes.Length) } finally { $encryptor.Dispose() }
+    } finally { $aes.Dispose() }
+}
+function New-ClassArchive([string]$Path, [string]$Class, [string]$Id, [switch]$DeclareEntry) {
+    $archive = [IO.Compression.ZipFile]::Open($Path, 'Create')
+    try {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $classes "$Class.class"), "$Class.class")
+        if ($Id) {
+            $mod = @{ id = $Id }
+            if ($DeclareEntry) { $mod.entrypoints = @{ client = @($Class) } }
+            Add-ArchiveText $archive 'fabric.mod.json' ($mod | ConvertTo-Json -Depth 4 -Compress)
+        }
+    } finally { $archive.Dispose() }
+}
+function New-RecoveryArchive([string]$Path, [string]$Class, [hashtable]$Resources) {
+    $archive = [IO.Compression.ZipFile]::Open($Path, 'Create')
+    try {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $classes "$Class.class"), "$Class.class")
+        Add-ArchiveText $archive 'fabric.mod.json' ((@{ id = $Class.ToLowerInvariant(); entrypoints = @{ client = @($Class) } } | ConvertTo-Json -Depth 4 -Compress))
+        foreach ($resource in $Resources.GetEnumerator()) { Add-ArchiveBytes $archive $resource.Key $resource.Value }
+    } finally { $archive.Dispose() }
+}
+function Get-MoggerReport([string]$ScanPath, [string]$Output, [switch]$Decompile) {
+    $params = @{ Path = $ScanPath; DownloadsDirectory = $Output }
+    if (-not $Decompile) { $params.NoDecompile = $true }
+    & $scanner @params | Out-Null
+    $logs = @(Get-ChildItem -LiteralPath $Output -File -Filter '*.log')
+    if ($logs.Count -ne 1) { throw "Expected one File Mogger log in '$Output'; found $($logs.Count)." }
+    Get-Content -LiteralPath $logs[0].FullName -Raw
+}
+
+$plainClass = [IO.File]::ReadAllBytes((Join-Path $classes 'TracedAttack.class'))
+$xorKey = [byte[]](90, 60, 17)
+$aesKey = [byte[]](1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)
+$aesIv = [byte[]](16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1)
+
+New-ClassArchive (Join-Path $nested 'triggerbot.jar') 'TracedAttack' 'fixture-trigger' | Out-Null
+$nestedOut = Join-Path $workspace 'nested-out'
+[void][IO.Directory]::CreateDirectory($nestedOut)
+$nestedReport = Get-MoggerReport (Join-Path $workspace 'mods') $nestedOut
+if ($nestedReport -notmatch 'triggerbot\.jar' -or $nestedReport -notmatch 'entity from a hit result flows into an attack' -or $nestedReport -notmatch 'Cheat evidence') {
+    throw "A nested folder scan missed the triggerbot class. $nestedReport"
+}
+
+$xorOut = Join-Path $workspace 'xor-out'
+[void][IO.Directory]::CreateDirectory($xorOut)
+$xorJar = Join-Path $workspace 'xor-loader.jar'
+New-RecoveryArchive $xorJar 'XorLoaderFixture' @{ 'payload.bin' = (Protect-Xor $plainClass $xorKey) }
+$xorReport = Get-MoggerReport $xorJar $xorOut
+if ($xorReport -notmatch 'recovered encrypted classes \| payload\.bin' -or
+    $xorReport -notmatch 'entity from a hit result flows into an attack.*Recovered payload\.bin > TracedAttack\.class') {
+    throw "XOR recovery missed the embedded combat class. $xorReport"
+}
+
+$runtimeOut = Join-Path $workspace 'runtime-out'
+[void][IO.Directory]::CreateDirectory($runtimeOut)
+$runtimeJar = Join-Path $workspace 'runtime-loader.jar'
+New-RecoveryArchive $runtimeJar 'RuntimeKeyLoaderFixture' @{ 'payload.bin' = (Protect-Aes $plainClass $aesKey $aesIv) }
+$runtimeReport = Get-MoggerReport $runtimeJar $runtimeOut
+if ($runtimeReport -notmatch 'encrypted class loader' -or
+    $runtimeReport -notmatch 'Encrypted class recovery incomplete' -or
+    $runtimeReport -match 'entity from a hit result flows into an attack') {
+    throw "A runtime-key loader was treated as recovered or left unreported. $runtimeReport"
+}
+
+$leadRoot = Join-Path $workspace 'leads'
+[void][IO.Directory]::CreateDirectory($leadRoot)
+$webhookJar = Join-Path $leadRoot 'webhook.jar'
+$webhookArchive = [IO.Compression.ZipFile]::Open($webhookJar, 'Create')
+try { Add-ArchiveText $webhookArchive 'config.txt' 'https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz' }
+finally { $webhookArchive.Dispose() }
+$networkJar = Join-Path $leadRoot 'network-only.jar'
+New-ClassArchive $networkJar 'NetworkOnly' 'network-only' | Out-Null
+$leadOut = Join-Path $workspace 'lead-out'
+[void][IO.Directory]::CreateDirectory($leadOut)
+$leadReport = Get-MoggerReport $leadRoot $leadOut
+if ($leadReport -notmatch 'webhook\.jar' -or $leadReport -notmatch 'Webhook endpoint') {
+    throw "A webhook lead was missed. $leadReport"
+}
+$networkBlock = [regex]::Match($leadReport, '(?ms)^network-only\.jar.*?(?=^webhook\.jar|\z)').Value
+if (-not $networkBlock) { $networkBlock = [regex]::Match($leadReport, '(?ms)network-only\.jar.*').Value }
+if ($networkBlock -match 'Webhook endpoint|Credential store|Persistence reference|Network API') {
+    throw "A plain network API was treated as malware. $networkBlock"
+}
+
+$javaHomeBin = Join-Path (Split-Path -Parent $javac) 'java.exe'
+if (-not (Test-Path -LiteralPath $javaHomeBin) -and -not (Get-Command java.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+    throw 'java.exe is required to verify decompiled source.'
+}
+$sourceOut = Join-Path $workspace 'source-out'
+[void][IO.Directory]::CreateDirectory($sourceOut)
+$sourceReport = Get-MoggerReport (Join-Path $nested 'triggerbot.jar') $sourceOut -Decompile
+if ($sourceReport -notmatch 'Decompiled source' -or $sourceReport -notmatch 'attackEntity' -or $sourceReport -notmatch 'TracedAttack') {
+    throw "Decompiled source for the flagged class was missing. $sourceReport"
+}
+
+'PASS: nested folder scan, XOR recovery, runtime-key incomplete recovery, webhook lead, network API ignored, and decompiled source when Java is present'
+} finally {
+    $resolved = Get-Item -LiteralPath $workspace -ErrorAction SilentlyContinue
+    $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    if ($resolved -and $resolved.FullName -eq $workspace -and $resolved.Parent.FullName -eq $temp -and
+        $resolved.Name -match '^File Mogger Evidence [0-9a-f]{32}$' -and
+        -not ($resolved.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $resolved.FullName -Recurse -Force
+    }
+    if (Test-Path -LiteralPath $workspace) { throw 'File Mogger test workspace was not cleaned up.' }
+}
