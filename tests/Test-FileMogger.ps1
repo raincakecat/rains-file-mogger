@@ -126,8 +126,8 @@ function New-RecoveryArchive([string]$Path, [string]$Class, [hashtable]$Resource
         foreach ($resource in $Resources.GetEnumerator()) { Add-ArchiveBytes $archive $resource.Key $resource.Value }
     } finally { $archive.Dispose() }
 }
-function Get-MoggerReport([string]$ScanPath, [string]$Output, [switch]$Decompile) {
-    $params = @{ Path = $ScanPath; DownloadsDirectory = $Output }
+function Get-MoggerReport([string]$ScanPath, [string]$Output, [switch]$Decompile, [int]$FileLimit = 200) {
+    $params = @{ Path = $ScanPath; DownloadsDirectory = $Output; FileLimit = $FileLimit }
     if (-not $Decompile) { $params.NoDecompile = $true }
     & $scanner @params | Out-Null
     $logs = @(Get-ChildItem -LiteralPath $Output -File -Filter '*.log')
@@ -214,7 +214,54 @@ if ($sourceReport -notmatch 'Decompiled source' -or $sourceReport -notmatch 'att
     throw "Decompiled source for the flagged class was missing. $sourceReport"
 }
 
-'PASS: nested folder scan, XOR recovery, runtime-key incomplete recovery, webhook lead, nested webhook lead, network API ignored, and decompiled source when Java is present'
+$capRoot = Join-Path $workspace 'cap'
+[void][IO.Directory]::CreateDirectory($capRoot)
+Copy-Item -LiteralPath (Join-Path $nested 'triggerbot.jar') -Destination (Join-Path $capRoot 'one.jar')
+Copy-Item -LiteralPath (Join-Path $nested 'triggerbot.jar') -Destination (Join-Path $capRoot 'two.jar')
+Copy-Item -LiteralPath (Join-Path $nested 'triggerbot.jar') -Destination (Join-Path $capRoot 'three.jar')
+$capOut = Join-Path $workspace 'cap-out'
+[void][IO.Directory]::CreateDirectory($capOut)
+$capReport = Get-MoggerReport $capRoot $capOut -FileLimit 2
+if ($capReport -notmatch 'Folder scan stopped at the 2 file limit' -or $capReport -notmatch 'additional supported files were not checked') {
+    throw "The folder file cap was not reported clearly. $capReport"
+}
+
+$configRoot = Join-Path $workspace 'config-case'
+[void][IO.Directory]::CreateDirectory($configRoot)
+Copy-Item -LiteralPath (Join-Path $nested 'triggerbot.jar') -Destination (Join-Path $configRoot 'triggerbot.jar')
+[IO.File]::WriteAllText((Join-Path $configRoot 'modules.json'), '{"enabled":["KillAura","AutoTotem"]}')
+$configOut = Join-Path $workspace 'config-out'
+[void][IO.Directory]::CreateDirectory($configOut)
+$configReport = Get-MoggerReport (Join-Path $configRoot 'triggerbot.jar') $configOut
+if ($configReport -notmatch 'modules\.json' -or $configReport -notmatch 'Nearby config or script label \| KillAura') {
+    throw "A nearby config label was missed. $configReport"
+}
+
+$packedRoot = Join-Path $workspace 'packed-case'
+[void][IO.Directory]::CreateDirectory($packedRoot)
+$sevenZip = @(
+    (Join-Path ${env:ProgramFiles} '7-Zip\7z.exe'),
+    (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe')
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+$packedArchive = Join-Path $packedRoot 'quarterly-pack.7z'
+if ($sevenZip) {
+    & $sevenZip a -y $packedArchive (Join-Path $nested 'triggerbot.jar') | Out-Null
+    if ($LASTEXITCODE) { throw 'Could not create the 7z fixture.' }
+} else {
+    [IO.File]::WriteAllBytes($packedArchive, [byte[]](0x37,0x7A,0xBC,0xAF,0x27,0x1C,0,0))
+}
+$packedOut = Join-Path $workspace 'packed-out'
+[void][IO.Directory]::CreateDirectory($packedOut)
+$packedReport = Get-MoggerReport $packedRoot $packedOut
+if ($sevenZip) {
+    if ($packedReport -notmatch 'triggerbot\.jar' -or $packedReport -notmatch 'entity from a hit result flows into an attack') {
+        throw "A 7z archive hid the inner triggerbot JAR. $packedReport"
+    }
+} elseif ($packedReport -notmatch 'RAR or 7z inspection needs 7-Zip') {
+    throw "A 7z archive without 7-Zip was treated as fully inspected. $packedReport"
+}
+
+'PASS: nested folder scan, XOR recovery, runtime-key incomplete recovery, webhook lead, nested webhook lead, network API ignored, decompiled source, folder cap, nearby config labels, and 7z contents'
 } finally {
     $resolved = Get-Item -LiteralPath $workspace -ErrorAction SilentlyContinue
     $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')

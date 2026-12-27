@@ -16,32 +16,117 @@ if (-not $Path) { $Path = (Read-Host 'File or folder path').Trim().Trim('"') }
 $item = Get-Item -LiteralPath $Path -Force
 if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Select a file or folder outside linked paths.' }
 
+function Get-PackedArchiveKind([string]$Path) {
+    try {
+        $probe = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+        try {
+            $header = New-Object byte[] 6
+            $read = $probe.Read($header, 0, 6)
+            if ($read -ge 4 -and $header[0] -eq 0x50 -and $header[1] -eq 0x4B) { return 'zip' }
+            if ($read -ge 4 -and $header[0] -eq 0x52 -and $header[1] -eq 0x61 -and $header[2] -eq 0x72 -and $header[3] -eq 0x21) { return 'rar' }
+            if ($read -ge 6 -and $header[0] -eq 0x37 -and $header[1] -eq 0x7A -and $header[2] -eq 0xBC -and $header[3] -eq 0xAF -and $header[4] -eq 0x27 -and $header[5] -eq 0x1C) { return '7z' }
+        } finally { $probe.Dispose() }
+    } catch {}
+    return $null
+}
+
+function Find-SevenZipTool {
+    foreach ($candidate in @((Join-Path ${env:ProgramFiles} '7-Zip\7z.exe'), (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe'))) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
+    }
+    $command = Get-Command 7z.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($command) { return $command.Source }
+    return $null
+}
+
+function Test-ConfigOrScriptFile($File) {
+    if ($File.PSIsContainer -or ($File.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    return $File.Extension -in '.json', '.toml', '.cfg', '.conf', '.properties', '.yml', '.yaml', '.txt', '.ini', '.js', '.lua', '.ahk', '.py'
+}
+
 function Test-SupportedScanFile($File) {
     if ($File.PSIsContainer -or ($File.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
     $name = $File.Name
     $extension = $File.Extension
-    if ($name -match '\.(?:jar|zip)(?:\.disabled)?$' -or $extension -in '.jar', '.zip', '.exe', '.dll', '.disabled') { return $true }
-    return Test-ZipArchiveFile $File.FullName
+    if ($name -match '\.(?:jar|zip|rar|7z)(?:\.disabled)?$' -or $extension -in '.jar', '.zip', '.rar', '.7z', '.exe', '.dll', '.disabled') { return $true }
+    if (Test-ConfigOrScriptFile $File) { return $true }
+    $kind = Get-PackedArchiveKind $File.FullName
+    return $kind -in 'zip', 'rar', '7z'
 }
 
 function Get-ScanFiles($Root, [int]$Limit) {
     $files = [Collections.Generic.List[object]]::new()
+    $skipped = 0
     if (-not $Root.PSIsContainer) {
         if (Test-SupportedScanFile $Root) { $files.Add($Root) }
-        return @($files)
+        if (Test-Path -LiteralPath $Root.DirectoryName) {
+            foreach ($sibling in @(Get-ChildItem -LiteralPath $Root.DirectoryName -File -Force -ErrorAction SilentlyContinue)) {
+                if ($sibling.FullName -eq $Root.FullName) { continue }
+                if ($sibling.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                if (-not (Test-ConfigOrScriptFile $sibling)) { continue }
+                if ($files.Count -lt $Limit) { $files.Add($sibling) } else { $skipped++ }
+            }
+        }
+        return [pscustomobject]@{ Files = @($files | Sort-Object FullName); Skipped = $skipped }
     }
     $pending = [Collections.Generic.Queue[string]]::new()
     $pending.Enqueue($Root.FullName)
-    while ($pending.Count -and $files.Count -lt $Limit) {
+    while ($pending.Count) {
         $directory = $pending.Dequeue()
         $children = @(Get-ChildItem -LiteralPath $directory -Force -ErrorAction SilentlyContinue)
         foreach ($child in $children) {
             if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
             if ($child.PSIsContainer) { $pending.Enqueue($child.FullName); continue }
-            if ((Test-SupportedScanFile $child) -and $files.Count -lt $Limit) { $files.Add($child) }
+            if (-not (Test-SupportedScanFile $child)) { continue }
+            if ($files.Count -lt $Limit) { $files.Add($child) } else { $skipped++ }
         }
     }
-    return @($files | Sort-Object FullName)
+    return [pscustomobject]@{ Files = @($files | Sort-Object FullName); Skipped = $skipped }
+}
+
+$packedArchiveRoots = [Collections.Generic.List[string]]::new()
+function Expand-PackedClientArchive([string]$Path, [string]$Kind) {
+    $tool = Find-SevenZipTool
+    if (-not $tool) { return $null }
+    $scratch = Join-Path ([IO.Path]::GetTempPath()) ('FileMogger-Pack-' + [guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($scratch)
+    try {
+        $output = & $tool x -y "-o$scratch" -- $Path 2>&1
+        if ($LASTEXITCODE) { throw ($output | Out-String) }
+        $extracted = @(Get-ChildItem -LiteralPath $scratch -Recurse -File -Force -ErrorAction SilentlyContinue)
+        if ($extracted.Count -gt 4000 -or (@($extracted | Measure-Object Length -Sum).Sum -gt 512MB)) {
+            throw 'Packed archive extraction exceeded the size or file limit.'
+        }
+        $packedArchiveRoots.Add($scratch)
+        return $scratch
+    } catch {
+        if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
+        return $null
+    }
+}
+
+function Get-ConfigReviewLines([IO.FileInfo]$File) {
+    $lines = [Collections.Generic.List[string]]::new()
+    $flagged = $false
+    $incomplete = $false
+    if ($File.Length -gt 1MB) {
+        $lines.Add('Config or script inspection skipped above 1 MiB.')
+        return [pscustomobject]@{ Lines = @($lines); Flagged = $false; Incomplete = $true; Reasons = @() }
+    }
+    try {
+        $text = [IO.File]::ReadAllText($File.FullName)
+    } catch {
+        $lines.Add("Config or script could not be read: $($_.Exception.Message)")
+        return [pscustomobject]@{ Lines = @($lines); Flagged = $false; Incomplete = $true; Reasons = @() }
+    }
+    $labels = [regex]::Matches($text, '(?i)\b(KillAura|TriggerBot|AimAssist|AutoTotem|CrystalAura|Scaffold|Reach|Hitboxes|Velocity)\b') |
+        ForEach-Object { $_.Value } | Select-Object -Unique
+    foreach ($label in $labels) {
+        $flagged = $true
+        $lines.Add("Nearby config or script label | $label | $($File.FullName)")
+    }
+    if (-not $lines.Count) { $lines.Add('No cheat labels in this config or script.') }
+    return [pscustomobject]@{ Lines = @($lines); Flagged = $flagged; Incomplete = $incomplete; Reasons = @($labels) }
 }
 
 function Find-JavaExecutable {
@@ -187,7 +272,7 @@ function Get-FindingSections([string[]]$InspectionLines, [string[]]$SecurityLine
         }
     }
     if ($FileName -match '\.disabled$') { $bypass.Add("Disabled copy | $FileName") }
-    if ($FileName -notmatch '\.(?:jar|zip|exe|dll)(?:\.disabled)?$' -and $FileName -notmatch '\.disabled$') {
+    if ($FileName -notmatch '\.(?:jar|zip|rar|7z|exe|dll|json|toml|cfg|conf|properties|yml|yaml|txt|ini|js|lua|ahk|py)(?:\.disabled)?$' -and $FileName -notmatch '\.disabled$') {
         $bypass.Add("Unexpected archive extension | $FileName")
     }
     return [pscustomobject]@{
@@ -199,10 +284,33 @@ function Get-FindingSections([string[]]$InspectionLines, [string[]]$SecurityLine
     }
 }
 
-$files = @(Get-ScanFiles $item $FileLimit)
-if (-not $files.Count) { Write-Host 'No supported files found at that path.'; return }
-if ($item.PSIsContainer -and $files.Count -ge $FileLimit) {
-    Write-Warning "Folder scan stopped at the $FileLimit file limit."
+$scan = Get-ScanFiles $item $FileLimit
+$files = [Collections.Generic.List[object]]::new()
+foreach ($file in @($scan.Files)) { $files.Add($file) }
+$skippedFiles = [int]$scan.Skipped
+foreach ($packed in @($files)) {
+    $kind = Get-PackedArchiveKind $packed.FullName
+    if ($kind -notin 'rar', '7z') { continue }
+    $expanded = Expand-PackedClientArchive $packed.FullName $kind
+    if (-not $expanded) { continue }
+    foreach ($inner in @(Get-ChildItem -LiteralPath $expanded -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+        if ($inner.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        $innerArchive = $inner.Name -match '\.(?:jar|zip)(?:\.disabled)?$' -or (Get-PackedArchiveKind $inner.FullName) -eq 'zip'
+        $innerNative = $inner.Extension -in '.exe', '.dll'
+        if (-not $innerArchive -and -not $innerNative) { continue }
+        if ($files.Count -ge $FileLimit) { $skippedFiles++; continue }
+        $files.Add($inner)
+    }
+}
+if (-not $files.Count) {
+    foreach ($root in $packedArchiveRoots) {
+        if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Write-Host 'No supported files found at that path.'
+    return
+}
+if ($skippedFiles -gt 0) {
+    Write-Warning "Folder scan stopped at the $FileLimit file limit. $skippedFiles additional supported files were not checked."
 }
 
 if (-not $DownloadsDirectory) {
@@ -217,6 +325,9 @@ $report.Add('Rains File Mogger')
 $report.Add("Scan date: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')")
 $report.Add("Path: $($item.FullName)")
 $report.Add("Files checked: $($files.Count)")
+if ($skippedFiles -gt 0) {
+    $report.Add("Folder scan stopped at the $FileLimit file limit. $skippedFiles additional supported files were not checked.")
+}
 $report.Add('This report describes what the scanner could read from the selected files.')
 $report.Add('A match identifies contents. It does not by itself prove when the file ran.')
 $groups = [ordered]@{
@@ -260,7 +371,9 @@ for ($i = 0; $i -lt $files.Count; $i++) {
         $securityLines.Add("Security inspection incomplete: $($_.Exception.Message)")
     }
 
-    $archiveLike = $file.Name -match '\.(?:jar|zip)(?:\.disabled)?$' -or $file.Extension -in '.jar', '.zip', '.disabled' -or (Test-ZipArchiveFile $file.FullName)
+    $packedKind = Get-PackedArchiveKind $file.FullName
+    $configLike = Test-ConfigOrScriptFile $file
+    $archiveLike = $file.Name -match '\.(?:jar|zip|rar|7z)(?:\.disabled)?$' -or $file.Extension -in '.jar', '.zip', '.rar', '.7z', '.disabled' -or $packedKind -in 'zip', 'rar', '7z'
     $options = @{
         InspectionReportLines = $true
         Offline = $true
@@ -270,6 +383,20 @@ for ($i = 0; $i -lt $files.Count; $i++) {
         NoAdminPrompt = $true
         NoModrinth = $true
     }
+    if ($configLike) {
+        $configReview = Get-ConfigReviewLines $file
+        $inspectionLines = @($configReview.Lines)
+        $flagged = $flagged -or $configReview.Flagged
+        $incomplete = $incomplete -or $configReview.Incomplete
+        $inspectionReasons = @($configReview.Reasons)
+    } elseif ($packedKind -in 'rar', '7z') {
+        if (-not (Find-SevenZipTool)) {
+            $incomplete = $true
+            $inspectionLines = @("RAR or 7z inspection needs 7-Zip: $($file.FullName)")
+        } else {
+            $inspectionLines = @("Packed archive contents extracted for inner file checks | $packedKind | $($file.FullName)")
+        }
+    } else {
     if ($archiveLike -and $file.Extension -notin '.exe', '.dll') { $options.InspectJar = $file.FullName }
     else { $options.InspectNativeFile = $file.FullName }
     try {
@@ -312,6 +439,7 @@ for ($i = 0; $i -lt $files.Count; $i++) {
     } catch {
         $incomplete = $true
         $inspectionLines = @("File inspection incomplete: $($_.Exception.Message)")
+    }
     }
 
     $sections = Get-FindingSections $inspectionLines @($securityLines) $sourceLines $file.Name
@@ -453,3 +581,11 @@ try {
 Write-Host "Saved log to $reportPath"
 Write-Host "Saved HTML to $htmlPath"
 Write-Host "SHA-256: $hash"
+foreach ($root in $packedArchiveRoots) {
+    $resolved = Get-Item -LiteralPath $root -ErrorAction SilentlyContinue
+    $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    if ($resolved -and $resolved.Parent.FullName -eq $tempRoot -and $resolved.Name -match '^FileMogger-Pack-[0-9a-f]{32}$' -and
+        -not ($resolved.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $resolved.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
