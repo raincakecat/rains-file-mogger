@@ -69,6 +69,36 @@ public class NetworkOnly {
     }
 }
 '@
+    'net/minecraft/network/ClientConnection.java' = 'package net.minecraft.network; public class ClientConnection { public void send(Object packet) {} }'
+    'net/minecraft/client/gui/hud/InGameHud.java' = 'package net.minecraft.client.gui.hud; public class InGameHud { public void renderCrosshair() {} }'
+    'org/spongepowered/asm/mixin/Mixin.java' = 'package org.spongepowered.asm.mixin; import java.lang.annotation.*; @Retention(RetentionPolicy.CLASS) public @interface Mixin { Class<?>[] value(); }'
+    'org/spongepowered/asm/mixin/injection/At.java' = 'package org.spongepowered.asm.mixin.injection; public @interface At { String value(); String target() default ""; }'
+    'org/spongepowered/asm/mixin/injection/Inject.java' = 'package org.spongepowered.asm.mixin.injection; import java.lang.annotation.*; @Retention(RetentionPolicy.RUNTIME) public @interface Inject { String[] method(); At at(); boolean cancellable() default false; }'
+    'org/spongepowered/asm/mixin/injection/callback/CallbackInfo.java' = 'package org.spongepowered.asm.mixin.injection.callback; public class CallbackInfo { public void cancel() {} }'
+    'SendHook.java' = @'
+import net.minecraft.network.ClientConnection;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+@Mixin(ClientConnection.class)
+public class SendHook {
+    @Inject(method="send", at=@At("HEAD"), cancellable=true)
+    void quiet(Object packet, CallbackInfo callback) { callback.cancel(); }
+}
+'@
+    'HudCancelFixture.java' = @'
+import net.minecraft.client.gui.hud.InGameHud;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+@Mixin(InGameHud.class)
+public class HudCancelFixture {
+    @Inject(method="renderCrosshair", at=@At("HEAD"), cancellable=true)
+    void hide(CallbackInfo callback) { callback.cancel(); }
+}
+'@
 }
 
 $sources = foreach ($entry in $java.GetEnumerator()) {
@@ -261,7 +291,21 @@ if ($sevenZip) {
     throw "A 7z archive without 7-Zip was treated as fully inspected. $packedReport"
 }
 
-'PASS: nested folder scan, XOR recovery, runtime-key incomplete recovery, webhook lead, nested webhook lead, network API ignored, decompiled source, folder cap, nearby config labels, and 7z contents'
+$mixinRoot = Join-Path $workspace 'mixin-case'
+[void][IO.Directory]::CreateDirectory($mixinRoot)
+New-ClassArchive (Join-Path $mixinRoot 'send-hook.jar') 'SendHook' 'fixture-send-hook' | Out-Null
+New-ClassArchive (Join-Path $mixinRoot 'hud-cancel.jar') 'HudCancelFixture' 'fixture-hud-cancel' | Out-Null
+$mixinOut = Join-Path $workspace 'mixin-out'
+[void][IO.Directory]::CreateDirectory($mixinOut)
+$mixinReport = Get-MoggerReport $mixinRoot $mixinOut
+if ($mixinReport -notmatch 'send-hook\.jar' -or $mixinReport -notmatch 'Declared Mixin hook with gameplay code \| SendHook') {
+    throw "A packet Mixin cancel was missed. $mixinReport"
+}
+if ($mixinReport -match 'Declared Mixin hook with gameplay code \| HudCancelFixture|HudCancelFixture\.hide') {
+    throw "A HUD render cancel was treated as a gameplay Mixin hook. $mixinReport"
+}
+
+'PASS: nested folder scan, XOR recovery, runtime-key incomplete recovery, webhook lead, nested webhook lead, network API ignored, decompiled source, folder cap, nearby config labels, 7z contents, and HUD Mixin cancels ignored'
 } finally {
     $resolved = Get-Item -LiteralPath $workspace -ErrorAction SilentlyContinue
     $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
