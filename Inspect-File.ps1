@@ -119,7 +119,7 @@ function Get-ConfigReviewLines([IO.FileInfo]$File) {
         $lines.Add("Config or script could not be read: $($_.Exception.Message)")
         return [pscustomobject]@{ Lines = @($lines); Flagged = $false; Incomplete = $true; Reasons = @() }
     }
-    $labels = [regex]::Matches($text, '(?i)\b(KillAura|TriggerBot|AimAssist|AutoTotem|CrystalAura|Scaffold|Reach|Hitboxes|Velocity)\b') |
+    $labels = [regex]::Matches($text, '(?i)\b(KillAura|TriggerBot|AimAssist|AimBot|SilentAim|AutoTotem|CrystalAura|AutoCrystal|AnchorAura|AutoMace|MaceAura|BreachSwap|StunSlam|AutoClicker|Scaffold|Reach|Hitboxes|Velocity|Criticals|ShieldBreaker|WTap|AutoGapple|NoFall|NoSlow|Flight|Freecam|Blink|Xray|PlayerESP|StorageESP|Nametags|FastBreak|PacketMine|Nuker|ChestStealer|AutoArmor|Surround|Burrow|Jesus|Spider|PacketFly|BedAura|SelfDestruct|FakeLag|Backtrack|FastPlace|AutoWeapon|ElytraSwap|AutoFish|FastUse|Wallhack|ItemESP)\b') |
         ForEach-Object { $_.Value } | Select-Object -Unique
     foreach ($label in $labels) {
         $flagged = $true
@@ -284,6 +284,86 @@ function Get-FindingSections([string[]]$InspectionLines, [string[]]$SecurityLine
     }
 }
 
+function Get-CheatName([string]$Reason) {
+    switch -Regex ($Reason) {
+        'StunSlam' { return 'StunSlam' }
+        'BreachSwap' { return 'BreachSwap' }
+        'ShieldBreaker' { return 'ShieldBreaker' }
+        'AutoMace' { return 'AutoMace' }
+        'AutoSpear' { return 'AutoSpear' }
+        'Keyboard input cancel' { return 'Keybind cancel' }
+        'Attack cancel hook' { return 'Attack cancel' }
+        'Use cancel hook' { return 'Use cancel' }
+        'Click cancel hook' { return 'AutoClicker' }
+        'Packet send cancel' { return 'Packet interception' }
+        'Reach mixin hook|reach attribute' { return 'Reach' }
+        'Velocity mixin hook|velocity update' { return 'Velocity' }
+        'Hitbox mixin hook|hitbox' { return 'Hitboxes' }
+        'NoFall mixin hook|fall-distance|ground-only movement packet' { return 'NoFall' }
+        'Freecam mixin hook|camera to a new client player' { return 'Freecam' }
+        'Flight mixin hook' { return 'Flight' }
+        'Speed mixin hook' { return 'Speed' }
+        'Movement mixin hook' { return 'Movement input hook' }
+        'Combat or movement mixin cancel' { return 'Gameplay mixin' }
+        'entity from a hit result|attack or use key changes with targeting' { return 'TriggerBot' }
+        'target access before an attack|movement changes with targeting|Target access and attack references' { return 'KillAura' }
+        'aim changes with target access' { return 'AimAssist' }
+        'target-linked rotation packet send' { return 'SilentAim' }
+        'crystal' { return 'CrystalAura' }
+        'anchor and glowstone' { return 'AnchorAura' }
+        'totem' { return 'AutoTotem' }
+        'below-position and block-state' { return 'Scaffold' }
+        'container slot read' { return 'ChestStealer' }
+        'armor and item checks' { return 'AutoArmor' }
+        'block-breaking cooldown|block-breaking progress' { return 'FastBreak' }
+        'mining completion action' { return 'PacketMine' }
+        'item-use speed multiplier|item-use sprint restriction' { return 'NoSlow' }
+        'entity overlay|HUD code reads world entity' { return 'PlayerESP' }
+        'scans and filters world blocks|cache populated' { return 'BlockESP' }
+        'packet cancellation with a shared queue' { return 'Blink' }
+        'gameplay packet type check|gameplay packet creation and send|write to a gameplay packet field' { return 'Packet interception' }
+        'slot switching with combat' { return 'AutoWeapon' }
+        'combat key release and direct attack' { return 'AutoClicker' }
+        'elytra and chest-slot' { return 'ElytraSwap' }
+        'item-use cooldown cleared' { return 'FastUse' }
+        'fishing rod check' { return 'AutoFish' }
+        'Related module labels \| (?<labels>[^|]+)' { return $Matches.labels.Trim() }
+        'Cleartext combat module labels \(review\) \| (?<labels>[^|]+)' { return $Matches.labels.Trim() }
+        'Related module labels' { return 'Module labels' }
+        'Nearby config or script label \| (?<label>[^|]+)' { return $Matches.label.Trim() }
+        default { return $null }
+    }
+}
+
+function Get-FileVerdict([string[]]$Reasons, [string[]]$MalwareLines, [string[]]$CheatLines, [bool]$Incomplete) {
+    $names = [Collections.Generic.List[string]]::new()
+    $why = [Collections.Generic.List[string]]::new()
+    foreach ($reason in @($Reasons | Where-Object { $_ })) {
+        $name = Get-CheatName $reason
+        if ($name -and $name -notin $names) { $names.Add($name) }
+        if ($reason -notin $why) { $why.Add($reason) }
+    }
+    foreach ($line in @($CheatLines | Where-Object { $_ -and $_ -notmatch '^No cheat' -and $_ -notmatch 'inspection incomplete|inspection failed' })) {
+        $name = Get-CheatName $line
+        if ($name -and $name -notin $names) { $names.Add($name) }
+    }
+    $malwareHits = @($MalwareLines | Where-Object { $_ -and $_ -notmatch '^No malware or stealer leads' })
+    $malwareFailures = @($malwareHits | Where-Object { $_ -match 'inspection failed|inspection incomplete' })
+    $malwareLeads = @($malwareHits | Where-Object { $_ -notmatch 'inspection failed|inspection incomplete' })
+    $cheatHits = @($CheatLines | Where-Object { $_ -and $_ -notmatch '^No cheat' -and $_ -notmatch 'inspection incomplete|inspection failed' })
+    $malware = if ($malwareLeads.Count) { 'Yes' } elseif ($malwareFailures.Count -or $Incomplete) { 'Incomplete' } else { 'No' }
+    $cheat = if ($names.Count -or $cheatHits.Count) { 'Yes' } elseif ($Incomplete) { 'Incomplete' } else { 'No' }
+    $cheatName = if ($names.Count) { $names -join ', ' } elseif ($cheat -eq 'Yes') { 'Type undetermined' } else { 'None' }
+    $whyText = if ($why.Count) { ($why | Select-Object -First 4) -join '; ' } elseif ($malwareLeads.Count) { $malwareLeads[0] } elseif ($malwareFailures.Count) { $malwareFailures[0] } else { 'The completed checks found no cheat or malware indicators.' }
+    return @(
+        'Verdict'
+        "Malware: $malware"
+        "Cheat: $cheat"
+        "Cheat name: $cheatName"
+        "Why: $whyText"
+    )
+}
+
 $scan = Get-ScanFiles $item $FileLimit
 $files = [Collections.Generic.List[object]]::new()
 foreach ($file in @($scan.Files)) { $files.Add($file) }
@@ -376,12 +456,10 @@ for ($i = 0; $i -lt $files.Count; $i++) {
     $archiveLike = $file.Name -match '\.(?:jar|zip|rar|7z)(?:\.disabled)?$' -or $file.Extension -in '.jar', '.zip', '.rar', '.7z', '.disabled' -or $packedKind -in 'zip', 'rar', '7z'
     $options = @{
         InspectionReportLines = $true
-        Offline = $true
         NoDecompile = $true
         NoBamPrompt = $true
         NoPrefetchPrompt = $true
         NoAdminPrompt = $true
-        NoModrinth = $true
     }
     if ($configLike) {
         $configReview = Get-ConfigReviewLines $file
@@ -443,6 +521,9 @@ for ($i = 0; $i -lt $files.Count; $i++) {
     }
 
     $sections = Get-FindingSections $inspectionLines @($securityLines) $sourceLines $file.Name
+    $verdict = Get-FileVerdict @($inspectionReasons + $securityReasons) $sections.Malware $sections.Cheat $incomplete
+    $lines.Add('')
+    $lines.AddRange([string[]]$verdict)
     $lines.Add('')
     $lines.Add('Cheat evidence')
     if ($sections.Cheat.Count) { $lines.AddRange([string[]]$sections.Cheat) } else { $lines.Add('No cheat indicators in the checks that completed.') }
@@ -466,8 +547,10 @@ for ($i = 0; $i -lt $files.Count; $i++) {
     $heading = $file.Name
     if ($flagged) {
         $reasons = @($inspectionReasons + $securityReasons | Where-Object { $_ } | Select-Object -Unique)
-        $shortReason = if ($reasons.Count) { ($reasons | Select-Object -First 2) -join '; ' } else { 'Indicator found' }
-        if ($reasons.Count -gt 2) { $shortReason += " (+$($reasons.Count - 2) more)" }
+        $named = @($reasons | ForEach-Object { Get-CheatName $_ } | Where-Object { $_ } | Select-Object -Unique)
+        $shortReason = if ($named.Count) { ($named | Select-Object -First 3) -join ', ' } elseif ($reasons.Count) { ($reasons | Select-Object -First 2) -join '; ' } else { 'Indicator found' }
+        if ($named.Count -gt 3) { $shortReason += " (+$($named.Count - 3) more)" }
+        elseif (-not $named.Count -and $reasons.Count -gt 2) { $shortReason += " (+$($reasons.Count - 2) more)" }
         $heading += " - $shortReason"
         if ($incomplete) { $heading += ' (inspection incomplete)' }
     }
@@ -521,7 +604,7 @@ foreach ($group in $groups.GetEnumerator()) {
         $current = $null
         $bucket = [Collections.Generic.List[string]]::new()
         foreach ($line in $file.Lines) {
-            if ($line -in 'Cheat evidence', 'Malware or stealer leads', 'Bypass leads', 'Decompiled source', 'Inspection notes') {
+            if ($line -in 'Verdict', 'Cheat evidence', 'Malware or stealer leads', 'Bypass leads', 'Decompiled source', 'Inspection notes') {
                 if ($bucket.Count) {
                     if ($current) {
                         $html.Add("<h3>$([Net.WebUtility]::HtmlEncode($current))</h3><pre>$([Net.WebUtility]::HtmlEncode(($bucket -join $newline)))</pre>")

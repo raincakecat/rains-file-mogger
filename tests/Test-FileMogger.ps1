@@ -99,6 +99,82 @@ public class HudCancelFixture {
     void hide(CallbackInfo callback) { callback.cancel(); }
 }
 '@
+    'net/minecraft/entity/LivingEntity.java' = 'package net.minecraft.entity; public class LivingEntity { public void takeKnockback(double strength, double x, double z) {} public void render() {} }'
+    'RenderCancelFixture.java' = @'
+import net.minecraft.entity.LivingEntity;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+@Mixin(LivingEntity.class)
+public class RenderCancelFixture {
+    @Inject(method="render", at=@At("HEAD"), cancellable=true)
+    void hide(CallbackInfo callback) { callback.cancel(); }
+}
+'@
+    'VelocityCancelFixture.java' = @'
+import net.minecraft.entity.LivingEntity;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+@Mixin(LivingEntity.class)
+public class VelocityCancelFixture {
+    @Inject(method="takeKnockback", at=@At("HEAD"), cancellable=true)
+    void noKnockback(double strength, double x, double z, CallbackInfo callback) { callback.cancel(); }
+}
+'@
+    'net/minecraft/client/Keyboard.java' = 'package net.minecraft.client; public class Keyboard { public void onKey(long window, int key, int scancode, int action, int modifiers) {} }'
+    'KeyboardCancelFixture.java' = @'
+import net.minecraft.client.Keyboard;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+@Mixin(Keyboard.class)
+public class KeyboardCancelFixture {
+    @Inject(method="onKey", at=@At("HEAD"), cancellable=true)
+    void keys(long window, int key, int scancode, int action, int modifiers, CallbackInfo callback) { callback.cancel(); }
+}
+'@
+    'net/minecraft/item/Items.java' = 'package net.minecraft.item; public class Items { public static final Object MACE = new Object(), SHIELD = new Object(); }'
+    'net/minecraft/item/AxeItem.java' = 'package net.minecraft.item; public class AxeItem {}'
+    'net/minecraft/entity/player/PlayerEntity.java' = 'package net.minecraft.entity.player; public class PlayerEntity { public boolean isBlocking() { return false; } }'
+    'net/minecraft/enchantment/Enchantments.java' = 'package net.minecraft.enchantment; public class Enchantments { public static final Object BREACH = new Object(); }'
+    'net/minecraft/entity/player/PlayerInventory.java' = 'package net.minecraft.entity.player; public class PlayerInventory { public void setSelectedSlot(int slot) {} }'
+    'net/minecraft/client/option/KeyBinding.java' = 'package net.minecraft.client.option; public class KeyBinding { public static void onKeyPressed(Object key) {} }'
+    'MaceSwapFixture.java' = @'
+import net.minecraft.item.Items;
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.client.option.KeyBinding;
+public class MaceSwapFixture {
+    PlayerInventory inventory;
+    void swap() {
+        Object item = Items.MACE;
+        inventory.setSelectedSlot(1);
+        KeyBinding.onKeyPressed(null);
+    }
+}
+'@
+    'StunSlamFixture.java' = @'
+import net.minecraft.item.Items;
+import net.minecraft.item.AxeItem;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.enchantment.Enchantments;
+public class StunSlamFixture {
+    PlayerInventory inventory;
+    void swap(PlayerEntity target) {
+        Object mace = Items.MACE;
+        Object shield = Items.SHIELD;
+        Object axe = AxeItem.class;
+        Object breach = Enchantments.BREACH;
+        if (target.isBlocking()) inventory.setSelectedSlot(1);
+        KeyBinding.onKeyPressed(null);
+    }
+}
+'@
 }
 
 $sources = foreach ($entry in $java.GetEnumerator()) {
@@ -295,17 +371,49 @@ $mixinRoot = Join-Path $workspace 'mixin-case'
 [void][IO.Directory]::CreateDirectory($mixinRoot)
 New-ClassArchive (Join-Path $mixinRoot 'send-hook.jar') 'SendHook' 'fixture-send-hook' | Out-Null
 New-ClassArchive (Join-Path $mixinRoot 'hud-cancel.jar') 'HudCancelFixture' 'fixture-hud-cancel' | Out-Null
+New-ClassArchive (Join-Path $mixinRoot 'render-cancel.jar') 'RenderCancelFixture' 'fixture-render-cancel' | Out-Null
+New-ClassArchive (Join-Path $mixinRoot 'velocity-cancel.jar') 'VelocityCancelFixture' 'fixture-velocity-cancel' | Out-Null
 $mixinOut = Join-Path $workspace 'mixin-out'
 [void][IO.Directory]::CreateDirectory($mixinOut)
 $mixinReport = Get-MoggerReport $mixinRoot $mixinOut
-if ($mixinReport -notmatch 'send-hook\.jar' -or $mixinReport -notmatch 'Declared Mixin hook with gameplay code \| SendHook') {
+if ($mixinReport -notmatch 'send-hook\.jar' -or $mixinReport -notmatch 'Packet send cancel \| SendHook') {
     throw "A packet Mixin cancel was missed. $mixinReport"
 }
-if ($mixinReport -match 'Declared Mixin hook with gameplay code \| HudCancelFixture|HudCancelFixture\.hide') {
+if ($mixinReport -match 'Keyboard input cancel \| HudCancelFixture|Attack cancel hook \| HudCancelFixture|Packet send cancel \| HudCancelFixture|HudCancelFixture\.hide') {
     throw "A HUD render cancel was treated as a gameplay Mixin hook. $mixinReport"
 }
+if ($mixinReport -match 'Combat or movement mixin cancel \| RenderCancelFixture|Velocity mixin hook \| RenderCancelFixture|RenderCancelFixture\.hide') {
+    throw "An entity render cancel was treated as a gameplay Mixin hook. $mixinReport"
+}
+if ($mixinReport -notmatch 'Velocity mixin hook \| VelocityCancelFixture' -or $mixinReport -notmatch 'Cheat name: .*Velocity') {
+    throw "A knockback Mixin cancel was not named Velocity. $mixinReport"
+}
 
-'PASS: nested folder scan, XOR recovery, runtime-key incomplete recovery, webhook lead, nested webhook lead, network API ignored, decompiled source, folder cap, nearby config labels, 7z contents, and HUD Mixin cancels ignored'
+$macroRoot = Join-Path $workspace 'macro-case'
+[void][IO.Directory]::CreateDirectory($macroRoot)
+New-ClassArchive (Join-Path $macroRoot 'keyboard-cancel.jar') 'KeyboardCancelFixture' 'fixture-keyboard-cancel' | Out-Null
+New-ClassArchive (Join-Path $macroRoot 'mace-swap.jar') 'MaceSwapFixture' 'fixture-mace-swap' | Out-Null
+New-ClassArchive (Join-Path $macroRoot 'stun-slam.jar') 'StunSlamFixture' 'fixture-stun-slam' | Out-Null
+$macroOut = Join-Path $workspace 'macro-out'
+[void][IO.Directory]::CreateDirectory($macroOut)
+$macroReport = Get-MoggerReport $macroRoot $macroOut
+if ($macroReport -notmatch 'keyboard-cancel\.jar' -or $macroReport -notmatch 'Keyboard input cancel \| KeyboardCancelFixture') {
+    throw "A keyboard Mixin cancel was missed. $macroReport"
+}
+if ($macroReport -notmatch 'mace-swap\.jar' -or $macroReport -notmatch 'AutoMace combat automation') {
+    throw "A mace swap with a forced key press was missed. $macroReport"
+}
+if ($macroReport -notmatch 'stun-slam\.jar' -or $macroReport -notmatch 'StunSlam combat automation' -or $macroReport -notmatch 'BreachSwap combat automation') {
+    throw "A shield, axe, and Breach mace swap was not named StunSlam and BreachSwap. $macroReport"
+}
+if ($macroReport -notmatch 'Malware: No' -or $macroReport -notmatch 'Cheat: Yes' -or $macroReport -notmatch 'Cheat name: .*AutoMace' -or $macroReport -notmatch 'Cheat name: .*StunSlam') {
+    throw "File Mogger did not state malware, cheat, cheat name, and why. $macroReport"
+}
+if ($macroReport -match 'Modrinth: Skipped by scan options') {
+    throw "File Mogger skipped the Modrinth lookup by default. $macroReport"
+}
+
+'PASS: nested folder scan, XOR recovery, runtime-key incomplete recovery, webhook lead, nested webhook lead, network API ignored, decompiled source, folder cap, nearby config labels, 7z contents, HUD Mixin cancels ignored, keyboard Mixin cancel, mace swap key press, StunSlam and BreachSwap names, File Mogger verdict, and default Modrinth lookup'
 } finally {
     $resolved = Get-Item -LiteralPath $workspace -ErrorAction SilentlyContinue
     $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
