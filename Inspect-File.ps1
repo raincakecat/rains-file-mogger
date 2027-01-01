@@ -304,7 +304,18 @@ function Get-CheatName([string]$Reason) {
         'Flight mixin hook' { return 'Flight' }
         'Speed mixin hook' { return 'Speed' }
         'Movement mixin hook' { return 'Movement input hook' }
-        'Combat or movement mixin cancel' { return 'Gameplay mixin' }
+        'Combat or movement mixin cancel' { return 'Combat mixin' }
+        'hunger or food check' { return 'AutoEat' }
+        'bow check and item use' { return 'AutoBow' }
+        'sprint reset around an attack' { return 'WTap' }
+        'obsidian check and block placement' { return 'Surround' }
+        'golden apple check' { return 'AutoGapple' }
+        'water check and movement' { return 'Jesus' }
+        'climb check and movement' { return 'Spider' }
+        'repeated block breaking' { return 'Nuker' }
+        'Deleted run evidence' { return 'Deleted cheat runner' }
+        'Live mapped client marker' { return 'Injected client' }
+        'encrypted class loader|recovered encrypted classes|not readable Java bytecode' { return 'Encrypted or unreadable cheat loader' }
         'entity from a hit result|attack or use key changes with targeting' { return 'TriggerBot' }
         'target access before an attack|movement changes with targeting|Target access and attack references' { return 'KillAura' }
         'aim changes with target access' { return 'AimAssist' }
