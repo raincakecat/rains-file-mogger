@@ -10,9 +10,9 @@ Paste this line into Windows Command Prompt.
 curl.exe -fsSLo "%TEMP%\rains-file-mogger.cmd" https://raw.githubusercontent.com/raincakecat/rains-file-mogger/main/run.cmd && call "%TEMP%\rains-file-mogger.cmd"
 ```
 
-Enter a file or folder path. Folder scans recurse into subfolders. The scan checks JAR, ZIP, RAR, and 7z archives, disabled copies, packed files with unexpected extensions, EXE or DLL files, and nearby configs or scripts. Folder scans stop at 200 files by default and say how many additional supported files were left unchecked.
+The Command Prompt shows a RAINS FILE MOGGER banner, then asks for a file or folder path. Folder scans recurse into subfolders. The scan checks JAR, ZIP, RAR, and 7z archives, disabled copies, packed files with unexpected extensions, EXE or DLL files, and nearby configs or scripts. Folder scans stop at 200 files by default and say how many additional supported files were left unchecked.
 
-Each run saves one log and one HTML report in Downloads. Both cover the full scan, with flagged files first, followed by incomplete inspections and files with no flags. Each finding lists cheat evidence, malware or stealer leads, bypass leads, then decompiled source for flagged or recovered classes. Their filenames share the last five characters of the log's SHA-256.
+Each run saves one log and one HTML report in Downloads. Both cover the full scan, with flagged files first, followed by incomplete inspections and files with no flags. The HTML overview starts with those counts. Expand a file for cheat evidence, malware or stealer leads, and bypass leads. Decompiled source and inspection notes stay collapsed until you open them. Their filenames share the last five characters of the log's SHA-256.
 
 ## What it checks
 

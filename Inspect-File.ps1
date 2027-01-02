@@ -12,6 +12,41 @@ $ErrorActionPreference = 'Stop'
 $engine = Join-Path $PSScriptRoot 'RainCheck.ps1'
 if (-not (Test-Path -LiteralPath $engine)) { throw 'RainCheck.ps1 must be beside this script.' }
 
+$interactive = $false
+try { $interactive = -not [Console]::IsOutputRedirected } catch { $interactive = $false }
+
+function Get-FileMoggerConsoleWidth {
+    if ($interactive) {
+        try { return [Math]::Max(40, [Console]::WindowWidth - 1) } catch { return 79 }
+    }
+    return 79
+}
+function Write-FileMoggerHost([string]$Text, [string]$Color = 'Gray') {
+    if ($interactive) { Write-Host $Text -ForegroundColor $Color }
+    else { Write-Host $Text }
+}
+function Write-FileMoggerRule([string]$Style = 'single') {
+    $width = [Math]::Min(60, (Get-FileMoggerConsoleWidth))
+    $char = if ($Style -eq 'double') { '=' } else { '-' }
+    Write-FileMoggerHost ($char * [Math]::Max(24, $width)) 'DarkCyan'
+}
+function Show-FileMoggerBanner {
+    Write-Host ''
+    Write-FileMoggerRule double
+    Write-FileMoggerHost 'RAINS FILE MOGGER' 'Cyan'
+    Write-FileMoggerHost 'File inspection' 'White'
+    Write-FileMoggerRule double
+    Write-Host ''
+}
+function Write-FileMoggerProgress([int]$Index, [int]$Count, [string]$Name) {
+    $percent = if ($Count -gt 0) { [int][Math]::Floor(100 * $Index / $Count) } else { 0 }
+    $barLength = 16
+    $filled = [int][Math]::Floor($percent * $barLength / 100)
+    $bar = '[' + ('#' * $filled) + ('-' * ($barLength - $filled)) + ']'
+    Write-FileMoggerHost ("  $bar Checking [$Index/$Count] $Name") 'Gray'
+}
+
+Show-FileMoggerBanner
 if (-not $Path) { $Path = (Read-Host 'File or folder path').Trim().Trim('"') }
 $item = Get-Item -LiteralPath $Path -Force
 if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Select a file or folder outside linked paths.' }
@@ -397,12 +432,15 @@ if (-not $files.Count) {
     foreach ($root in $packedArchiveRoots) {
         if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    Write-Host 'No supported files found at that path.'
+    Write-FileMoggerHost 'No supported files found at that path.' 'Gray'
     return
 }
 if ($skippedFiles -gt 0) {
     Write-Warning "Folder scan stopped at the $FileLimit file limit. $skippedFiles additional supported files were not checked."
 }
+Write-FileMoggerHost ("  Path: $($item.FullName)") 'DarkGray'
+Write-FileMoggerHost ("  Files: $($files.Count)") 'DarkGray'
+Write-Host ''
 
 if (-not $DownloadsDirectory) {
     $folders = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -ErrorAction SilentlyContinue
@@ -429,7 +467,7 @@ $groups = [ordered]@{
 
 for ($i = 0; $i -lt $files.Count; $i++) {
     $file = $files[$i]
-    Write-Host "Checking [$($i + 1)/$($files.Count)] $($file.Name)"
+    Write-FileMoggerProgress ($i + 1) $files.Count $file.Name
     $lines = [Collections.Generic.List[string]]::new()
     $flagged = $false
     $incomplete = $false
@@ -592,49 +630,114 @@ $html.Add(@'
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>Rains File Mogger</title>
 <style>
-:root { color-scheme: light dark; }
-body { font: 1rem/1.5 system-ui, sans-serif; max-width: 66rem; margin: 2rem auto; padding: 0 1rem; }
-pre, code { overflow-wrap: anywhere; }
-pre { white-space: pre-wrap; }
-details { border-top: 1px solid GrayText; padding: .75rem 0; }
-summary { cursor: pointer; overflow-wrap: anywhere; }
-h3 { margin: 1rem 0 .35rem; font-size: 1rem; }
+:root { color-scheme: dark; --page:#121416; --panel:#1a1d20; --hover:#23282c; --edge:#2f373c; --strong-edge:#3d8ea3; --text:#ededed; --muted:#9aabaf; --accent:#3ec6d8; --mono: ui-monospace, Consolas, "Liberation Mono", monospace; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.55 system-ui, sans-serif; }
+main { max-width: 72rem; margin: 0 auto; padding: 1.25rem clamp(1rem, 4vw, 2.5rem) 2rem; }
+header { padding-bottom: .85rem; margin-bottom: 1rem; border-bottom: 1px solid var(--strong-edge); }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 1.5rem; font-weight: 650; }
+h2 { font-size: 1.0625rem; margin: 1.4rem 0 .55rem; }
+h3 { margin: .9rem 0 .3rem; font-size: .95rem; }
+.brand-sub { color: var(--accent); font-size: .8rem; margin-top: .15rem; }
+.meta, .note, dt { color: var(--muted); }
+.meta { font: .75rem/1.65 var(--mono); margin-top: .35rem; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr)); gap: .65rem; margin: 1rem 0; }
+.stat-card { padding: .75rem .85rem; background: var(--panel); border: 1px solid var(--edge); border-top: 2px solid var(--strong-edge); }
+.stat-card .stat-label { display: block; color: var(--muted); font-size: .75rem; }
+.stat-card .stat-value { display: block; margin-top: .2rem; font-size: 1.05rem; font-weight: 650; }
+dl { margin: .4rem 0 1rem; display: grid; grid-template-columns: 8.5rem minmax(0, 1fr); gap: .3rem .8rem; }
+dd { margin: 0; overflow-wrap: anywhere; }
+details { border-bottom: 1px solid var(--edge); }
+summary { cursor: pointer; overflow-wrap: anywhere; padding: .65rem 0; font-weight: 600; }
+summary:hover, details[open] > summary { background: var(--hover); }
+.file-body { padding: 0 0 .9rem; }
+.evidence-list { margin: .25rem 0 .6rem; padding-left: 1.15rem; }
+.evidence-list li { margin: .18rem 0; overflow-wrap: anywhere; }
+pre, code { font-family: var(--mono); overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; margin: .4rem 0 0; font-size: .8rem; }
+.collapsed-log { margin-top: .55rem; border: 1px solid var(--edge); }
+.collapsed-log > summary { padding: .45rem .65rem; font-weight: 500; }
+.collapsed-log > pre { margin: 0; padding: .65rem; border-top: 1px solid var(--edge); }
+footer { margin-top: 1.4rem; padding-top: .75rem; border-top: 1px solid var(--edge); color: var(--muted); font-size: .8125rem; }
+@media (max-width: 640px) { dl { grid-template-columns: minmax(0, 1fr); } }
 </style>
 <main>
+<header>
 <h1>Rains File Mogger</h1>
+<p class="brand-sub">File inspection</p>
 '@)
-$html.Add('<pre>' + [Net.WebUtility]::HtmlEncode($overview) + '</pre>')
+$scanDateLine = @($report | Where-Object { $_ -like 'Scan date: *' } | Select-Object -First 1)
+$pathLine = @($report | Where-Object { $_ -like 'Path: *' } | Select-Object -First 1)
+$filesLine = @($report | Where-Object { $_ -like 'Files checked: *' } | Select-Object -First 1)
+$html.Add('<p class="meta">' + [Net.WebUtility]::HtmlEncode(($scanDateLine -replace '^Scan date: ', '')) + '</p>')
+$html.Add('</header>')
+$html.Add('<div class="stat-grid">')
 foreach ($group in $groups.GetEnumerator()) {
-    $html.Add("<section><h2>$($group.Key) ($($group.Value.Count))</h2>")
+    $html.Add('<div class="stat-card"><span class="stat-label">' + [Net.WebUtility]::HtmlEncode($group.Key) + '</span><span class="stat-value">' + $group.Value.Count + '</span></div>')
+}
+$html.Add('</div><dl>')
+if ($pathLine) { $html.Add('<dt>Path</dt><dd>' + [Net.WebUtility]::HtmlEncode(($pathLine -replace '^Path: ', '')) + '</dd>') }
+if ($filesLine) { $html.Add('<dt>Files checked</dt><dd>' + [Net.WebUtility]::HtmlEncode(($filesLine -replace '^Files checked: ', '')) + '</dd>') }
+$html.Add('<dt>Scope</dt><dd>This report describes what the scanner could read from the selected files. A match identifies contents. It does not by itself prove when the file ran.</dd>')
+if ($skippedFiles -gt 0) {
+    $html.Add('<dt>Limit</dt><dd>' + [Net.WebUtility]::HtmlEncode("Folder scan stopped at the $FileLimit file limit. $skippedFiles additional supported files were not checked.") + '</dd>')
+}
+$html.Add('</dl>')
+foreach ($group in $groups.GetEnumerator()) {
+    $html.Add("<section><h2>$([Net.WebUtility]::HtmlEncode($group.Key)) ($($group.Value.Count))</h2>")
+    if (-not $group.Value.Count) { $html.Add('<p class="note">None.</p></section>'); continue }
     foreach ($file in $group.Value) {
         $heading = [Net.WebUtility]::HtmlEncode($file.Heading)
-        $open = if ($group.Key -eq 'Flagged') { ' open' } else { '' }
-        $html.Add("<details$open><summary>$heading</summary>")
+        $open = if ($group.Key -eq 'Flagged' -and $group.Value.Count -eq 1) { ' open' } else { '' }
+        $html.Add("<details$open><summary>$heading</summary><div class=`"file-body`">")
         $current = $null
         $bucket = [Collections.Generic.List[string]]::new()
+        $flush = {
+            param($Title, $Rows)
+            $kept = @($Rows | Where-Object { $_.Trim() })
+            if (-not $Title) {
+                $facts = [ordered]@{}
+                foreach ($row in $kept) {
+                    if ($row -like 'Path: *') { $facts['Path'] = $row.Substring(6) }
+                    elseif ($row -like 'File SHA-256: *') { $facts['SHA-256'] = $row.Substring(14) }
+                }
+                if ($facts.Count) {
+                    $html.Add('<dl>')
+                    foreach ($label in $facts.Keys) { $html.Add('<dt>' + [Net.WebUtility]::HtmlEncode($label) + '</dt><dd>' + [Net.WebUtility]::HtmlEncode($facts[$label]) + '</dd>') }
+                    $html.Add('</dl>')
+                }
+                return
+            }
+            $html.Add('<h3>' + [Net.WebUtility]::HtmlEncode($Title) + '</h3>')
+            if ($Title -eq 'Decompiled source') {
+                $html.Add('<details class="collapsed-log"><summary>Show decompiled source</summary><pre>' + [Net.WebUtility]::HtmlEncode(($kept -join $newline)) + '</pre></details>')
+            } elseif ($Title -eq 'Inspection notes') {
+                $html.Add('<details class="collapsed-log"><summary>Show inspection notes</summary><ul class="evidence-list">')
+                foreach ($row in $kept) { $html.Add('<li>' + [Net.WebUtility]::HtmlEncode($row) + '</li>') }
+                $html.Add('</ul></details>')
+            } elseif ($kept.Count -eq 1 -and $kept[0] -like 'No *') {
+                $html.Add('<p class="note">' + [Net.WebUtility]::HtmlEncode($kept[0]) + '</p>')
+            } else {
+                $html.Add('<ul class="evidence-list">')
+                foreach ($row in $kept) { $html.Add('<li>' + [Net.WebUtility]::HtmlEncode($row) + '</li>') }
+                $html.Add('</ul>')
+            }
+        }
         foreach ($line in $file.Lines) {
             if ($line -in 'Verdict', 'Cheat evidence', 'Malware or stealer leads', 'Bypass leads', 'Decompiled source', 'Inspection notes') {
-                if ($bucket.Count) {
-                    if ($current) {
-                        $html.Add("<h3>$([Net.WebUtility]::HtmlEncode($current))</h3><pre>$([Net.WebUtility]::HtmlEncode(($bucket -join $newline)))</pre>")
-                    } else {
-                        $html.Add('<pre>' + [Net.WebUtility]::HtmlEncode(($bucket -join $newline)) + '</pre>')
-                    }
-                    $bucket.Clear()
-                }
+                & $flush $current $bucket
+                $bucket.Clear()
                 $current = $line
             } else {
                 $bucket.Add($line)
             }
         }
-        if ($current) {
-            $html.Add("<h3>$([Net.WebUtility]::HtmlEncode($current))</h3><pre>$([Net.WebUtility]::HtmlEncode(($bucket -join $newline)))</pre>")
-        } elseif ($bucket.Count) {
-            $html.Add('<pre>' + [Net.WebUtility]::HtmlEncode(($bucket -join $newline)) + '</pre>')
-        }
-        $html.Add('</details>')
+        & $flush $current $bucket
+        $html.Add('</div></details>')
     }
     $html.Add('</section>')
 }
@@ -672,9 +775,19 @@ try {
     $htmlStream.Dispose()
 }
 
-Write-Host "Saved log to $reportPath"
-Write-Host "Saved HTML to $htmlPath"
-Write-Host "SHA-256: $hash"
+Write-Host ''
+Write-FileMoggerRule double
+Write-FileMoggerHost 'INSPECTION COMPLETE' 'Green'
+Write-FileMoggerRule
+Write-FileMoggerHost ("  Flagged                 $($groups['Flagged'].Count)") 'White'
+Write-FileMoggerHost ("  Inspection incomplete   $($groups['Inspection incomplete'].Count)") 'Gray'
+Write-FileMoggerHost ("  No flags found          $($groups['No flags found'].Count)") 'Gray'
+Write-FileMoggerRule
+Write-FileMoggerHost "Saved log to $reportPath" 'White'
+Write-FileMoggerHost "Saved HTML to $htmlPath" 'White'
+Write-FileMoggerHost "SHA-256: $hash" 'DarkGray'
+Write-FileMoggerRule double
+Write-Host ''
 foreach ($root in $packedArchiveRoots) {
     $resolved = Get-Item -LiteralPath $root -ErrorAction SilentlyContinue
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')

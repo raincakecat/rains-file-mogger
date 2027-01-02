@@ -16,7 +16,7 @@ foreach ($directory in @($classes, $nested, $downloads)) {
 }
 
 $java = [ordered]@{
-    'net/minecraft/entity/Entity.java' = 'package net.minecraft.entity; public class Entity { public double fallDistance; }'
+    'net/minecraft/entity/Entity.java' = 'package net.minecraft.entity; public class Entity { public double fallDistance; public void addVelocity(double x, double y, double z) {} }'
     'net/minecraft/util/hit/EntityHitResult.java' = 'package net.minecraft.util.hit; public class EntityHitResult { public net.minecraft.entity.Entity getEntity() { return null; } }'
     'net/minecraft/client/network/ClientPlayerInteractionManager.java' = 'package net.minecraft.client.network; public class ClientPlayerInteractionManager { public void attackEntity(net.minecraft.entity.Entity player, net.minecraft.entity.Entity target) {} }'
     'net/minecraftforge/event/TickEvent.java' = 'package net.minecraftforge.event; public class TickEvent { public static class ClientTickEvent {} }'
@@ -69,12 +69,14 @@ public class NetworkOnly {
     }
 }
 '@
-    'net/minecraft/network/ClientConnection.java' = 'package net.minecraft.network; public class ClientConnection { public void send(Object packet) {} }'
+    'net/minecraft/network/ClientConnection.java' = 'package net.minecraft.network; public class ClientConnection { public void send(Object packet) {} public void handleCustomPayload(Object packet) {} }'
+    'net/minecraft/client/Mouse.java' = 'package net.minecraft.client; public class Mouse { public void onMouseButton(long window, int button, int action, int mods) {} public void turnPlayer() {} }'
     'net/minecraft/client/gui/hud/InGameHud.java' = 'package net.minecraft.client.gui.hud; public class InGameHud { public void renderCrosshair() {} }'
     'org/spongepowered/asm/mixin/Mixin.java' = 'package org.spongepowered.asm.mixin; import java.lang.annotation.*; @Retention(RetentionPolicy.CLASS) public @interface Mixin { Class<?>[] value(); }'
     'org/spongepowered/asm/mixin/injection/At.java' = 'package org.spongepowered.asm.mixin.injection; public @interface At { String value(); String target() default ""; }'
     'org/spongepowered/asm/mixin/injection/Inject.java' = 'package org.spongepowered.asm.mixin.injection; import java.lang.annotation.*; @Retention(RetentionPolicy.RUNTIME) public @interface Inject { String[] method(); At at(); boolean cancellable() default false; }'
     'org/spongepowered/asm/mixin/injection/callback/CallbackInfo.java' = 'package org.spongepowered.asm.mixin.injection.callback; public class CallbackInfo { public void cancel() {} }'
+    'org/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable.java' = 'package org.spongepowered.asm.mixin.injection.callback; public class CallbackInfoReturnable<T> extends CallbackInfo { public void setReturnValue(T value) {} }'
     'SendHook.java' = @'
 import net.minecraft.network.ClientConnection;
 import org.spongepowered.asm.mixin.Mixin;
@@ -99,7 +101,7 @@ public class HudCancelFixture {
     void hide(CallbackInfo callback) { callback.cancel(); }
 }
 '@
-    'net/minecraft/entity/LivingEntity.java' = 'package net.minecraft.entity; public class LivingEntity { public void takeKnockback(double strength, double x, double z) {} public void render() {} }'
+    'net/minecraft/entity/LivingEntity.java' = 'package net.minecraft.entity; public class LivingEntity { public void takeKnockback(double strength, double x, double z) {} public void render() {} public boolean isAutoSpinAttack() { return false; } }'
     'RenderCancelFixture.java' = @'
 import net.minecraft.entity.LivingEntity;
 import org.spongepowered.asm.mixin.Mixin;
@@ -135,6 +137,66 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public class KeyboardCancelFixture {
     @Inject(method="onKey", at=@At("HEAD"), cancellable=true)
     void keys(long window, int key, int scancode, int action, int modifiers, CallbackInfo callback) { callback.cancel(); }
+}
+'@
+    'ClickCancelFixture.java' = @'
+import net.minecraft.client.Mouse;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+@Mixin(Mouse.class)
+public class ClickCancelFixture {
+    @Inject(method="onMouseButton", at=@At("HEAD"), cancellable=true)
+    void click(long window, int button, int action, int mods, CallbackInfo callback) { callback.cancel(); }
+}
+'@
+    'MouseLookFixture.java' = @'
+import net.minecraft.client.Mouse;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+@Mixin(Mouse.class)
+public class MouseLookFixture {
+    @Inject(method="turnPlayer", at=@At("HEAD"), cancellable=true)
+    void look(CallbackInfo callback) { callback.cancel(); }
+}
+'@
+    'AutoSpinAttackFixture.java' = @'
+import net.minecraft.entity.LivingEntity;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+@Mixin(LivingEntity.class)
+public class AutoSpinAttackFixture {
+    @Inject(method="isAutoSpinAttack", at=@At("HEAD"), cancellable=true)
+    void spin(CallbackInfoReturnable<Boolean> callback) { callback.setReturnValue(false); }
+}
+'@
+    'PacketReceiveFixture.java' = @'
+import net.minecraft.network.ClientConnection;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+@Mixin(ClientConnection.class)
+public class PacketReceiveFixture {
+    @Inject(method="handleCustomPayload", at=@At("HEAD"), cancellable=true)
+    void receive(Object packet, CallbackInfo callback) { callback.cancel(); }
+}
+'@
+    'AddVelocityFixture.java' = @'
+import net.minecraft.entity.Entity;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+@Mixin(Entity.class)
+public class AddVelocityFixture {
+    @Inject(method="addVelocity", at=@At("HEAD"), cancellable=true)
+    void push(double x, double y, double z, CallbackInfo callback) { callback.cancel(); }
 }
 '@
     'net/minecraft/item/Items.java' = 'package net.minecraft.item; public class Items { public static final Object MACE = new Object(), SHIELD = new Object(); }'
@@ -373,17 +435,28 @@ New-ClassArchive (Join-Path $mixinRoot 'send-hook.jar') 'SendHook' 'fixture-send
 New-ClassArchive (Join-Path $mixinRoot 'hud-cancel.jar') 'HudCancelFixture' 'fixture-hud-cancel' | Out-Null
 New-ClassArchive (Join-Path $mixinRoot 'render-cancel.jar') 'RenderCancelFixture' 'fixture-render-cancel' | Out-Null
 New-ClassArchive (Join-Path $mixinRoot 'velocity-cancel.jar') 'VelocityCancelFixture' 'fixture-velocity-cancel' | Out-Null
+New-ClassArchive (Join-Path $mixinRoot 'click-cancel.jar') 'ClickCancelFixture' 'fixture-click-cancel' | Out-Null
+New-ClassArchive (Join-Path $mixinRoot 'mouse-look.jar') 'MouseLookFixture' 'fixture-mouse-look' | Out-Null
+New-ClassArchive (Join-Path $mixinRoot 'auto-spin.jar') 'AutoSpinAttackFixture' 'fixture-auto-spin' | Out-Null
+New-ClassArchive (Join-Path $mixinRoot 'packet-receive.jar') 'PacketReceiveFixture' 'fixture-packet-receive' | Out-Null
+New-ClassArchive (Join-Path $mixinRoot 'add-velocity.jar') 'AddVelocityFixture' 'fixture-add-velocity' | Out-Null
 $mixinOut = Join-Path $workspace 'mixin-out'
 [void][IO.Directory]::CreateDirectory($mixinOut)
 $mixinReport = Get-MoggerReport $mixinRoot $mixinOut
 if ($mixinReport -notmatch 'send-hook\.jar' -or $mixinReport -notmatch 'Packet send cancel \| SendHook') {
     throw "A packet Mixin cancel was missed. $mixinReport"
 }
+if ($mixinReport -notmatch 'click-cancel\.jar' -or $mixinReport -notmatch 'Click cancel hook \| ClickCancelFixture') {
+    throw "A mouse click Mixin cancel was missed. $mixinReport"
+}
 if ($mixinReport -match 'Keyboard input cancel \| HudCancelFixture|Attack cancel hook \| HudCancelFixture|Packet send cancel \| HudCancelFixture|HudCancelFixture\.hide') {
     throw "A HUD render cancel was treated as a gameplay Mixin hook. $mixinReport"
 }
 if ($mixinReport -match 'Combat or movement mixin cancel \| RenderCancelFixture|Velocity mixin hook \| RenderCancelFixture|RenderCancelFixture\.hide') {
     throw "An entity render cancel was treated as a gameplay Mixin hook. $mixinReport"
+}
+if ($mixinReport -match 'Click cancel hook \| MouseLookFixture|Combat or movement mixin cancel \| AutoSpinAttackFixture|Packet send cancel \| PacketReceiveFixture|Velocity mixin hook \| AddVelocityFixture') {
+    throw "An ordinary look, spin, receive, or interpolation Mixin was treated as a cheat hook. $mixinReport"
 }
 if ($mixinReport -notmatch 'Velocity mixin hook \| VelocityCancelFixture' -or $mixinReport -notmatch 'Cheat name: .*Velocity') {
     throw "A knockback Mixin cancel was not named Velocity. $mixinReport"
